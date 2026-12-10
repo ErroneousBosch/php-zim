@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "php_zim",
+  "project_id": "b5aafb01-838e-4cc4-b661-32508b76e3da"
+}
