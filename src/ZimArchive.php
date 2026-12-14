@@ -386,13 +386,39 @@ final class ZimArchive
      * The entry's content converted from HTML to Markdown
      * (league/html-to-markdown). strip_tags is on so div/span scaffolding
      * common in ZIM articles does not survive; redirects resolve like
-     * getContent().
+     * getContent(). $clean converts getCleanHtml() instead of the whole
+     * page.
      */
-    public function getMarkdown(int $index, bool $resolveRedirects = true): string
+    public function getMarkdown(int $index, bool $resolveRedirects = true, bool $clean = false): string
     {
-        $html = $this->getContent($index, $resolveRedirects);
+        $html = $clean ? $this->getCleanHtml($index, $resolveRedirects) : $this->getContent($index, $resolveRedirects);
         $this->htmlConverter ??= new HtmlConverter(['strip_tags' => true]);
         return $this->htmlConverter->convert($html);
+    }
+
+    /**
+     * The entry's main content as an HTML fragment, without navigation,
+     * reference lists and other page furniture (see HtmlCleaner; the
+     * profile follows the Scraper metadata). Redirects resolve like
+     * getContent().
+     */
+    public function getCleanHtml(int $index, bool $resolveRedirects = true): string
+    {
+        return HtmlCleaner::clean(
+            $this->getContent($index, $resolveRedirects),
+            $this->getMetadata()['Scraper'] ?? '',
+        );
+    }
+
+    /**
+     * The entry's content as plain text with paragraph breaks; cleaned
+     * like getCleanHtml() unless $clean is false.
+     */
+    public function getText(int $index, bool $resolveRedirects = true, bool $clean = true): string
+    {
+        return HtmlCleaner::toText(
+            $clean ? $this->getCleanHtml($index, $resolveRedirects) : $this->getContent($index, $resolveRedirects),
+        );
     }
 
     /** MIME types whose content getReferences() scans for resource references. */

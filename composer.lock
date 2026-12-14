@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "078abd652b92610170fa2de1792a5d6f",
+    "content-hash": "236f158032bbc17a3fb48cfba01329ca",
     "packages": [
         {
             "name": "league/html-to-markdown",
@@ -4714,7 +4714,8 @@
     "prefer-lowest": false,
     "platform": {
         "php": ">=8.4",
-        "ext-zlib": "*"
+        "ext-zlib": "*",
+        "ext-dom": "*"
     },
     "platform-dev": {},
     "plugin-api-version": "2.11.0"

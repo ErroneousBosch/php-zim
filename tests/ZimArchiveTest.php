@@ -156,6 +156,33 @@ final class ZimArchiveTest extends TestCase
         self::fail('No HTML entry found');
     }
 
+    public function testCleanTextDropsWikiFurniture(): void
+    {
+        $zim = self::zim();
+        $index = $zim->findEntry('Water', 'C')?->index;
+        self::assertNotNull($index);
+
+        $raw = $zim->getText($index, clean: false);
+        $clean = $zim->getText($index);
+        // whole-page text: citation markers and the reference list, but never script source
+        self::assertMatchesRegularExpression('/\[\d+\]/', $raw);
+        self::assertStringContainsString('Retrieved', $raw);
+        self::assertStringNotContainsString('RLCONF', $raw);
+
+        self::assertStringStartsWith('A globule of liquid water', $clean);
+        self::assertStringContainsString('Water (chemical formula H2O) is an inorganic', $clean);
+        self::assertDoesNotMatchRegularExpression('/\[\d+\]/', $clean);
+        self::assertStringNotContainsString('Retrieved', $clean);
+        self::assertStringNotContainsString('<', $clean);
+
+        $html = $zim->getCleanHtml($index);
+        self::assertStringNotContainsString('mw-references-wrap', $html);
+        self::assertStringNotContainsString('zim-footer', $html);
+        $markdown = $zim->getMarkdown($index, clean: true);
+        self::assertStringNotContainsString('Retrieved', $markdown);
+        self::assertLessThan(strlen($zim->getMarkdown($index)), strlen($markdown));
+    }
+
     public function testGetReferences(): void
     {
         $refs = self::zim()->getReferences(0);

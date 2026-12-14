@@ -82,6 +82,23 @@ final class LargeZimArchiveTest extends TestCase
         self::assertSame(0, $pagedTagPages);
     }
 
+    public function testCleanTextOfQuestionPage(): void
+    {
+        $zim = self::zim();
+        $question = null;
+        foreach ($zim->articles(frontOnly: true) as $entry) {
+            if (preg_match('~^questions/\d+/~', $entry->path)) {
+                $question = $entry;
+                break;
+            }
+        }
+        self::assertNotNull($question);
+        $text = $zim->getText($question->index);
+        self::assertStringStartsWith("Question\n\n", $text);
+        self::assertMatchesRegularExpression('/^Answer \(score -?\d+(, accepted)?\)$/m', $text);
+        self::assertStringNotContainsString('reputation score', $zim->getCleanHtml($question->index));
+    }
+
     public function testMainEntryContent(): void
     {
         $main = self::zim()->getMainEntry();

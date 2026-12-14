@@ -46,6 +46,9 @@ foreach ($zim->articles(frontOnly: true, clusterOrder: true) as $index => $entry
 
 $html = $zim->getContent($index);  // resolves redirects
 $md = $zim->getMarkdown($index);   // same content converted to Markdown
+$text = $zim->getText($index);     // main content only, as plain text
+$md = $zim->getMarkdown($index, clean: true);  // main content only, as Markdown
+$html = $zim->getCleanHtml($index);  // main content only, as an HTML fragment
 $zim->extract('./out');           // zimdump-identical dump, redirects as HTML pages
 $zim->extract('./out', redirects: false);  // content only
 
@@ -79,6 +82,18 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 - `getMarkdown()` runs `league/html-to-markdown` with `strip_tags` enabled so
   div/span scaffolding in ZIM articles does not survive; it needs ext-dom and
   ext-xml (pulled in by the dependency itself).
+- Cleaning (`getCleanHtml()`, `getText()`, `getMarkdown(clean: true)`)
+  keeps an article's main content and picks a profile from the `Scraper`
+  metadata: **mwoffliner** keeps the parser output without reference lists,
+  citation markers, edit links, navboxes, tables of contents or the ZIM
+  footer (infoboxes stay); **sotoki** rebuilds question pages as the
+  question plus each answer under an `Answer (score N, accepted)` heading,
+  without votes, user cards or comments; **anything else** keeps the first
+  `main`/`article`/`[role=main]` element (or the body) without navigation,
+  headers, footers and asides. The page title is not included; use the
+  entry's `title`. `getText()` keeps `<pre>` formatting and puts table
+  cells on tab-separated lines. Uses PHP 8.4's `Dom\HTMLDocument` (HTML5
+  parser), always reading content as UTF-8.
 - `getReferences()` scans resource-bearing tags (`img`, `link`, `script`,
   `source`, `video`, `audio`, `embed`, `object`, `track`, `iframe`, inline
   CSS `url()`), resolves internal references relative to the entry's
