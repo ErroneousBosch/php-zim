@@ -68,6 +68,10 @@ final class OldFormatZimArchiveTest extends TestCase
         self::assertSame('InstallGentoo Wiki', $meta['Title']);
         self::assertSame('2019-09-18', $meta['Date']);
 
+        $cyber = $zim->findEntry('/cyber/', 'A');
+        self::assertNotNull($cyber);
+        self::assertSame('https://wiki.installgentoo.com/wiki/%2Fcyber%2F', $zim->getSourceUrl($cyber->index));
+
         // format 5 uses the A namespace and has no front-article listing
         $articles = array_keys(iterator_to_array($zim->articles()));
         self::assertCount(406, $articles);

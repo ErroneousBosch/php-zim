@@ -148,6 +148,22 @@ final class ZimArchiveTest extends TestCase
         self::assertSame([], iterator_to_array(self::zim()->diff(ZimArchive::open(self::ZIM)), false));
     }
 
+    public function testSourceUrl(): void
+    {
+        $zim = self::zim();
+        $water = $zim->findEntry('Water', 'C');
+        self::assertNotNull($water);
+        self::assertSame('https://wikiciv.org/index.php/Water', $zim->getSourceUrl($water->index));
+        // a meta-refresh stub has no canonical link
+        $metal = $zim->findEntry('Metal', 'C');
+        self::assertNotNull($metal);
+        self::assertNull($zim->getSourceUrl($metal->index));
+        // non-HTML entries of a mwoffliner archive have no source URL
+        $listing = $zim->findEntry('listing/titleOrdered/v1', 'X');
+        self::assertNotNull($listing);
+        self::assertNull($zim->getSourceUrl($listing->index));
+    }
+
     public function testHtmlContent(): void
     {
         foreach (self::zim()->entries() as $entry) {

@@ -58,6 +58,7 @@ foreach ($zim->getChunks($index, maxChars: 2000, overlapChars: 200) as $chunk) {
 
 $zim->getArchiveKey();          // 'wikiciv_en_all/maxi' (Name/Flavour; stable across releases)
 $zim->getContentHash($index);   // xxh128 of the raw content
+$zim->getSourceUrl($index);     // 'https://wikiciv.org/index.php/Water', or null
 
 // re-index after a new release: only touch what changed
 $new = OpenZim\ZimArchive::open('wikiciv_en_all_maxi_2026-12.zim');
@@ -123,6 +124,12 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   ids you have not stored and delete stored ids for that path that are
   gone. UUIDs suit every vector store, including those that accept only
   UUIDs or integers (Qdrant).
+- `getSourceUrl()` gives the original web address for citations: the
+  page's `<link rel="canonical">`/`og:url` (mwoffliner writes one for every
+  article), else `https://<site>/<path>` for sotoki (site from `Name`) and
+  `https://<path>` for zimit (path starts with the host). Other scrapers
+  return null rather than a guess. `SourceUrl::guess()` works without an
+  archive.
 - `diff()` walks both archives' `articles()` in path order side by side
   (constant memory; ~7 s for 165k articles) and compares raw content. A
   scraper template change can mark most articles changed; content-derived

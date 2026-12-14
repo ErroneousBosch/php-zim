@@ -99,6 +99,16 @@ final class LargeZimArchiveTest extends TestCase
         self::assertStringNotContainsString('reputation score', $zim->getCleanHtml($question->index));
     }
 
+    public function testSourceUrlOfQuestion(): void
+    {
+        $entry = self::zim()->findEntry('questions/1/how-do-i-install-a-new-non-load-bearing-wall-in-my-basement', 'C');
+        self::assertNotNull($entry);
+        self::assertSame(
+            'https://diy.stackexchange.com/questions/1/how-do-i-install-a-new-non-load-bearing-wall-in-my-basement',
+            self::zim()->getSourceUrl($entry->index),
+        );
+    }
+
     public function testMainEntryContent(): void
     {
         $main = self::zim()->getMainEntry();

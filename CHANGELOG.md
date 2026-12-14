@@ -28,6 +28,8 @@ between minor versions).
   `getArchiveKey()` (Name/Flavour, stable across releases),
   `getContentHash()` (xxh128) and `diff()` (added/removed/changed
   articles between two releases, constant memory).
+- `getSourceUrl()` / `SourceUrl`: an entry's original URL for citations
+  (canonical link, sotoki site + path, zimit host path), null when unknown.
 - sotoki cleaning labels the question and answers as h1 and demotes
   headings inside posts, so they stay under their answer.
 - `ext-dom` is now a declared requirement (previously pulled in only by

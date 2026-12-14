@@ -517,6 +517,34 @@ final class ZimArchive
         }
     }
 
+    /**
+     * The entry's original web address, for citations; null when it cannot
+     * be told reliably. Redirects are followed. In order:
+     *
+     * - the page's own <link rel="canonical"> (or og:url) when absolute
+     *   http(s): mwoffliner writes it for every article;
+     * - sotoki: https://<site>/<path>, the site being Name up to its first
+     *   '_' (e.g. diy.stackexchange.com);
+     * - zimit/warc2zim: https://<path>, whose first segment is the host.
+     *
+     * Other scrapers (devdocs, ted, youtube, freecodecamp, phet, ...) give
+     * null: their paths do not map onto the original site.
+     */
+    public function getSourceUrl(int $index): ?string
+    {
+        $entry = $this->getEntry($index);
+        if ($entry->isRedirect) {
+            $entry = $this->followRedirects($entry);
+        }
+        if ($entry->clusterNum === null || $entry->blobNum === null) {
+            return null;
+        }
+        $html = in_array($entry->mimeType, self::HTML_MIMES, true)
+            ? $this->getBlob($entry->clusterNum, $entry->blobNum)
+            : null;
+        return SourceUrl::guess($entry->path, $html, $this->getMetadata());
+    }
+
     /** MIME types whose content getReferences() scans for resource references. */
     private const HTML_MIMES = ['text/html', 'application/xhtml+xml'];
 
