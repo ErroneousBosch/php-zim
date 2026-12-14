@@ -1,7 +1,15 @@
 # php-zim
 
+[![CI](https://github.com/ErroneousBosch/php-zim/actions/workflows/ci.yml/badge.svg)](https://github.com/ErroneousBosch/php-zim/actions/workflows/ci.yml)
+
 Read OpenZIM files in pure PHP — the reader-side equivalents of ZimTools'
 `zimcheck` (validation) and `zimdump` (listing/extraction).
+
+## AI Coding Statement
+
+This was done as an experiment by the repository owner to check the capabilities of AI coding. Initial code was laid down by Qwen4, then checked and expanded by Claude.
+
+I claim none of it and do not consider it my product. It was built to fill a niche and to try something out.
 
 ## Requirements
 
@@ -118,3 +126,8 @@ section layout and every codec id. `LargeZimArchiveTest` (group
 `large-archive`) runs against the ~2 GB
 `openZIM_diy.stackexchange.com_en_all_.zim` when present; exclude it with
 `vendor/bin/phpunit --exclude-group large-archive`.
+
+CI (`.github/workflows/ci.yml`) runs PHPUnit on PHP 8.4 and 8.5 with
+ext-zstd/ext-bz2, the CLI decompressors and Ubuntu's `zim-tools`, downloads
+the format-5.0 archives (checksum-verified, cached), and runs PHPStan and
+PHP CS Fixer on PHP 8.4. The ~2 GB large-archive group is excluded.

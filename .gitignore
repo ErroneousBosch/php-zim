@@ -14,6 +14,7 @@
 
 # IDE
 /.idea/
+/.vscode/
 
 # Large test archive (~2 GB); LargeZimArchiveTest skips when absent
 /openZIM_diy.stackexchange.com_en_all_.zim
