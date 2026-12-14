@@ -390,7 +390,7 @@ final class ZimArchive
         $newScheme = $this->usesNewNamespaceScheme();
         $written = 0;
         $outputPath = static fn (Dirent $e): string => $newScheme ? $e->path : $e->namespace . '/' . $e->path;
-        foreach ($this->entries() as $entry) {
+        foreach ($this->entriesInClusterOrder() as $entry) {
             if ($newScheme && $entry->namespace !== 'C') {
                 continue;
             }
@@ -407,19 +407,61 @@ final class ZimArchive
                 ? self::redirectPage(self::relativeUrl($path, $outputPath($this->followRedirects($entry))))
                 : $this->getContent($entry->index, false);
             $dest = $targetDir . DIRECTORY_SEPARATOR . $relative;
-            if (!self::ensureDir(dirname($dest)) || is_dir($dest)) {
+            // like zimdump, anything that cannot be written in place (a file
+            // blocking a parent directory, a directory in the way, a path
+            // ending in '/', a name the filesystem rejects) is parked
+            $inPlace = !str_ends_with($path, '/') && self::ensureDir(dirname($dest)) && !is_dir($dest)
+                && @file_put_contents($dest, $content) === strlen($content);
+            if (!$inPlace) {
                 $excDir = $targetDir . DIRECTORY_SEPARATOR . '_exceptions';
-                if (!self::ensureDir($excDir)) {
-                    throw new \RuntimeException("Cannot create directory: $excDir");
+                $parked = $excDir . DIRECTORY_SEPARATOR . str_replace('/', '%2f', $path);
+                if (!self::ensureDir($excDir) || @file_put_contents($parked, $content) !== strlen($content)) {
+                    throw new \RuntimeException("Cannot write $path (in place or as $parked)");
                 }
-                $dest = $excDir . DIRECTORY_SEPARATOR . str_replace('/', '%2f', $path);
-            }
-            if (@file_put_contents($dest, $content) !== strlen($content)) {
-                throw new \RuntimeException("Cannot write $dest");
             }
             $written++;
         }
         return $written;
+    }
+
+    /**
+     * All entries in libzim's "efficient" order, which zimdump dumps in:
+     * sorted by cluster number, then entry index, with redirects and other
+     * contentless entries counted as cluster 0. Extracting in this order
+     * also decompresses each cluster once instead of revisiting evicted ones.
+     * Counting sort over packed u32 strings (8 bytes per entry in total).
+     *
+     * @return \Generator<int, Dirent>
+     */
+    private function entriesInClusterOrder(): \Generator
+    {
+        $keys = '';
+        $counts = [];
+        for ($i = 0; $i < $this->entryCount; $i++) {
+            $entry = $this->getEntry($i);
+            $key = $entry->isSpecial() ? 0 : (int) $entry->clusterNum;
+            $keys .= pack('V', $key);
+            $counts[$key] = ($counts[$key] ?? 0) + 1;
+        }
+        ksort($counts);
+        $next = [];
+        $position = 0;
+        foreach ($counts as $key => $count) {
+            $next[$key] = $position;
+            $position += $count;
+        }
+        $order = str_repeat("\0", 4 * $this->entryCount);
+        for ($i = 0; $i < $this->entryCount; $i++) {
+            $at = 4 * $next[self::unpackInt('V', substr($keys, 4 * $i, 4))]++;
+            $packed = pack('V', $i);
+            for ($b = 0; $b < 4; $b++) {
+                $order[$at + $b] = $packed[$b];
+            }
+        }
+        unset($keys, $counts, $next);
+        for ($p = 0; $p < $this->entryCount; $p++) {
+            yield $this->getEntry(self::unpackInt('V', substr($order, 4 * $p, 4)));
+        }
     }
 
     /** zimdump's redirect page, byte for byte. */
@@ -507,11 +549,12 @@ final class ZimArchive
 
         if ($h['titleIdxPos'] === -1) {
             $add('title-index', true, 'No title index (optional)');
-        } elseif (!$inFile($h['titleIdxPos']) || $h['titleIdxPos'] + 4 > $this->size) {
-            $add('title-index', false, 'Title index table outside file');
         } else {
-            $count = self::unpackInt('V', $this->readAt($h['titleIdxPos'], 4));
-            $add('title-index', $h['titleIdxPos'] + 4 + $count * 8 <= $this->size, sprintf('Title index: %d entries', $count));
+            // a bare list of articleCount u32 entry indices, no count prefix
+            $end = $h['titleIdxPos'] + 4 * $h['articleCount'];
+            $add('title-index', $inFile($h['titleIdxPos']) && $end <= $this->size, $end <= $this->size
+                ? sprintf('Title index: %d entries', $h['articleCount'])
+                : 'Title index table outside file');
         }
 
         $add(

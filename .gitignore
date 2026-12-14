@@ -17,3 +17,9 @@
 
 # Large test archive (~2 GB); LargeZimArchiveTest skips when absent
 /openZIM_diy.stackexchange.com_en_all_.zim
+
+# Old-format (5.0) test archives from download.kiwix.org; OldFormatZimArchiveTest skips when absent
+/installgentoo_en_all_*_2019-09.zim
+
+# Kiwix OPDS catalog snapshot used to pick test archives
+/kiwix-entries.xml

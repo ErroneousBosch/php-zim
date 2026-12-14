@@ -18,8 +18,9 @@ $redirects['deep/er/r6'] = 'dir/index';
 if (getenv('COLLIDE')) {
     // file 'a' blocks directory 'a/': a/b and the redirect page a/r are
     // parked in _exceptions/ (tests/fixtures/collisions.zim)
-    $content = ['a' => 'A', 'a/b' => 'AB', 'top' => 'T'];
-    $redirects = ['a/r' => 'top', 'r' => 'a/b', 'x/y' => 'a/b'];
+    // 'd/' ends in '/', so it cannot be a file and is parked too
+    $content = ['a' => 'A', 'a/b' => 'AB', 'top' => 'T', 'd/' => 'DIR'];
+    $redirects = ['a/r' => 'top', 'r' => 'a/b', 'x/y' => 'a/b', 'rd' => 'd/'];
 }
 if (getenv('ALLCHARS')) {
     // one target per printable ASCII char (except '/'), each with a redirect

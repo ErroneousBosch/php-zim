@@ -195,8 +195,10 @@ final class ZimLayoutTest extends TestCase
     public function testExtractParksCollisionsLikeZimdump(): void
     {
         $dir = $this->tempDir();
-        self::assertSame(6, ZimArchive::open(__DIR__ . '/fixtures/collisions.zim')->extract($dir));
+        self::assertSame(8, ZimArchive::open(__DIR__ . '/fixtures/collisions.zim')->extract($dir));
         self::assertStringEqualsFile("$dir/_exceptions/a%2fb", 'AB');
+        // a path ending in '/' cannot be a file
+        self::assertStringEqualsFile("$dir/_exceptions/d%2f", 'DIR');
         // zimdump computes redirect URLs from the original paths, even for
         // pages parked in (or pointing into) _exceptions/
         self::assertStringContainsString('url=../top"', (string) file_get_contents("$dir/_exceptions/a%2fr"));
@@ -209,7 +211,14 @@ final class ZimLayoutTest extends TestCase
         if (!ZimTools::available('zimdump')) {
             self::markTestSkipped('zimdump not installed');
         }
-        $archives = [self::REDIRECTS, __DIR__ . '/fixtures/collisions.zim', __DIR__ . '/../openZIM_wikiciv_en_all_maxi.zim'];
+        $archives = [
+            self::REDIRECTS,
+            __DIR__ . '/fixtures/collisions.zim',
+            __DIR__ . '/../openZIM_wikiciv_en_all_maxi.zim',
+            // format 5.0, old namespaces and xz; see OldFormatZimArchiveTest
+            __DIR__ . '/../installgentoo_en_all_nopic_2019-09.zim',
+            __DIR__ . '/../installgentoo_en_all_maxi_2019-09.zim',
+        ];
         foreach ($archives as $archive) {
             if (!is_file($archive)) {
                 continue;

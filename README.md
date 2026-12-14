@@ -69,8 +69,13 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 - `extract()` mirrors `zimdump dump`: format 6.1+ archives write only the
   `C` namespace at the top level (older ones use `<namespace>/`
   directories), and each redirect becomes zimdump's meta-refresh page with a
-  relative, percent-encoded URL to its final target. Output is byte-identical
-  to zim-tools 3.2.0 on the sample and on `tests/fixtures/redirects.zim` and
+  relative, percent-encoded URL to its final target. Entries are written in
+  libzim's cluster order (as zimdump does), so each cluster is decompressed
+  once; anything that cannot be written in place (paths ending in `/`, a file
+  blocking a directory, names the filesystem rejects) is parked in
+  `_exceptions/`. Output is byte-identical
+  to zim-tools 3.2.0 on the sample, the format-5.0 `installgentoo` archives
+  (see `tests/OldFormatZimArchiveTest.php`), `tests/fixtures/redirects.zim` and
   `collisions.zim`
   (regenerate with `tests/fixtures/make-redirects-zim.php`).
 - Compression ids follow the ZIM spec: 0 and 1=none, 2=zlib, 3=bzip2,
