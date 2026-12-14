@@ -180,14 +180,30 @@ final class ZimArchiveTest extends TestCase
                 && !str_starts_with($c['check'], 'zimcheck'),
         ));
         self::assertSame([], $nativeErrors, 'validate(deep) native checks must pass on the sample archive');
-        if (ZimTools::available('zimcheck')) {
-            // the sample really is missing the link target Template:Clade/styles.css
-            $merged = array_filter(
-                $checks,
-                static fn (array $c): bool => $c['check'] === 'zimcheck.url_internal' && !$c['ok'],
-            );
-            self::assertNotSame([], $merged, 'zimcheck findings must be merged when the tool is installed');
+        if (!ZimTools::available('zimcheck')) {
+            return;
         }
+        $zimcheck = array_values(array_filter(
+            $checks,
+            static fn (array $c): bool => str_starts_with($c['check'], 'zimcheck'),
+        ));
+        $unusable = array_filter(
+            $zimcheck,
+            static fn (array $c): bool => $c['check'] === 'zimcheck' && str_contains($c['message'], 'no parsable JSON'),
+        );
+        if ($unusable !== []) {
+            // zimcheck without --json (older zim-tools): validate() degrades to
+            // a warning instead of failing
+            self::assertSame('warning', array_values($unusable)[0]['level']);
+            return;
+        }
+        // the sample really is missing the link target Template:Clade/styles.css
+        $merged = array_filter(
+            $zimcheck,
+            static fn (array $c): bool => $c['check'] === 'zimcheck.url_internal' && !$c['ok'],
+        );
+        self::assertNotSame([], $merged, 'zimcheck findings must be merged when the tool is installed; got '
+            . json_encode(array_slice($zimcheck, 0, 5)));
     }
 
     public function testExtract(): void

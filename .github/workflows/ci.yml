@@ -36,7 +36,9 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q zstd xz-utils bzip2 python3 zim-tools
-          zimdump --version
+          # versions as notices: annotations are public, job logs are not
+          echo "::notice title=zim-tools::$(zimdump --version 2>&1 | tr -s '\n' ' ')"
+          echo "::notice title=zimcheck::$(zimcheck --version 2>&1 | tr -s '\n' ' ')"
 
       # Format-5.0 archives for OldFormatZimArchiveTest (not committed)
       - name: Cache old-format archives
