@@ -42,6 +42,8 @@ final class ZimArchive
     /** @var Header */
     private array $header;
     private ?HtmlConverter $htmlConverter = null;
+    /** @var array<string, string>|null */
+    private ?array $metadata = null;
     /** @var string[] */
     private array $mimeTypes = [];
     /** Readable directory pointers (articleCount, capped by the file size). */
@@ -163,6 +165,72 @@ final class ZimArchive
             }
         }
         return null;
+    }
+
+    /**
+     * Archive metadata from the M namespace (Title, Name, Language, Date,
+     * Creator, Publisher, Source, Description, Flavour, Tags, Scraper, ...),
+     * keyed by name in path order. Only text items are included; binary ones
+     * such as Illustration_48x48@1 are available through getMetadataItem().
+     * Read once, then cached.
+     *
+     * @return array<string, string>
+     */
+    public function getMetadata(): array
+    {
+        if ($this->metadata !== null) {
+            return $this->metadata;
+        }
+        $metadata = [];
+        for ($index = $this->lowerBound('M'); $index < $this->entryCount; $index++) {
+            $entry = $this->getEntry($index);
+            if ($entry->namespace !== 'M') {
+                break;
+            }
+            $target = $entry->isRedirect ? $this->followRedirects($entry) : $entry;
+            if ($target->clusterNum !== null && $target->blobNum !== null
+                && str_starts_with($target->mimeType, 'text/')) {
+                $metadata[$entry->path] = $this->getBlob($target->clusterNum, $target->blobNum);
+            }
+        }
+        return $this->metadata = $metadata;
+    }
+
+    /**
+     * One metadata item's raw content, text or binary (e.g.
+     * 'Illustration_48x48@1' is a PNG); null when absent or contentless.
+     */
+    public function getMetadataItem(string $name): ?string
+    {
+        $entry = $this->findEntry($name, 'M');
+        if ($entry === null) {
+            return null;
+        }
+        $target = $entry->isRedirect ? $this->followRedirects($entry) : $entry;
+        if ($target->clusterNum === null || $target->blobNum === null) {
+            return null;
+        }
+        return $this->getBlob($target->clusterNum, $target->blobNum);
+    }
+
+    /**
+     * Index of the first entry whose namespace + path sorts at or after
+     * $key (bytewise), or entryCount when none does.
+     */
+    private function lowerBound(string $key): int
+    {
+        $lo = 0;
+        $hi = $this->entryCount;
+        while ($lo < $hi) {
+            $mid = ($lo + $hi) >> 1;
+            $entry = $this->getEntry($mid);
+            if (strcmp($entry->namespace . $entry->path, $key) < 0) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+        return $lo;
     }
 
     // ---------------------------------------------------------------- content

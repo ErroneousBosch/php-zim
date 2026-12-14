@@ -62,6 +62,12 @@ final class OldFormatZimArchiveTest extends TestCase
         self::assertStringContainsString('<', $zim->getContent($main->index));
         self::assertSame($main->index, $zim->findEntry('Main_Page', 'A')?->index);
 
+        $meta = $zim->getMetadata();
+        self::assertCount($namespaces['M'], $meta);
+        self::assertSame('installgentoo_en_all', $meta['Name']);
+        self::assertSame('InstallGentoo Wiki', $meta['Title']);
+        self::assertSame('2019-09-18', $meta['Date']);
+
         $checks = array_column($zim->validate(true), null, 'check');
         foreach ($checks as $check) {
             if (!str_starts_with($check['check'], 'zimcheck')) {

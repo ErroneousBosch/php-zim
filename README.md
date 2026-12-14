@@ -32,6 +32,8 @@ $zim = OpenZim\ZimArchive::open('archive.zim');
 $zim->getUuid();        // archive UUID
 $zim->getEntryCount();  // directory entries
 $zim->getMainEntry();   // main entry (Dirent)
+$zim->getMetadata();    // ['Title' => ..., 'Name' => ..., 'Language' => ..., ...]
+$zim->getMetadataItem('Illustration_48x48@1');  // any single item, binary included
 
 foreach ($zim->entries() as $entry) {
     echo $entry->namespace, '/', $entry->path, ' -> ', $entry->title, "\n";

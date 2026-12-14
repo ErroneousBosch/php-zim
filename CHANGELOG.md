@@ -7,6 +7,13 @@ between minor versions).
 
 ## [Unreleased]
 
+### Added
+
+- `getMetadata()`: the archive's text metadata from the M namespace
+  (Title, Name, Language, Date, Source, Scraper, ...), cached after the
+  first call; `getMetadataItem()` reads any single item, including binary
+  ones such as `Illustration_48x48@1`.
+
 ## [0.1.0] - 2026-12-14
 
 First release: a pure-PHP OpenZIM reader with zimcheck/zimdump-style

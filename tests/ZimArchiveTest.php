@@ -73,6 +73,27 @@ final class ZimArchiveTest extends TestCase
         self::assertNull(self::zim()->findEntry('no/such/path', 'C'));
     }
 
+    public function testGetMetadata(): void
+    {
+        $meta = self::zim()->getMetadata();
+        self::assertSame([
+            'Counter', 'Creator', 'Date', 'Description', 'Flavour', 'Language',
+            'Name', 'Publisher', 'Scraper', 'Source', 'Tags', 'Title',
+        ], array_keys($meta));
+        self::assertSame('WikiCiv', $meta['Title']);
+        self::assertSame('wikiciv_en_all', $meta['Name']);
+        self::assertSame('eng', $meta['Language']);
+        self::assertSame('mwoffliner 1.17.2', $meta['Scraper']);
+        self::assertSame($meta, self::zim()->getMetadata());
+
+        // binary items are left out of getMetadata() but readable one by one
+        $png = self::zim()->getMetadataItem('Illustration_48x48@1');
+        self::assertNotNull($png);
+        self::assertStringStartsWith("\x89PNG", $png);
+        self::assertSame('WikiCiv', self::zim()->getMetadataItem('Title'));
+        self::assertNull(self::zim()->getMetadataItem('NoSuchItem'));
+    }
+
     public function testHtmlContent(): void
     {
         foreach (self::zim()->entries() as $entry) {
