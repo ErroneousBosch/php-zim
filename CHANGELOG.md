@@ -1,0 +1,67 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/) (0.x: the API may still change
+between minor versions).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-14
+
+First release: a pure-PHP OpenZIM reader with zimcheck/zimdump-style
+validation and extraction. Requires PHP 8.4+.
+
+### Added
+
+- `ZimArchive::open()` reads ZIM format 5 and 6, old (A/I/-) and new (C)
+  namespace schemes, regardless of section layout (dirents before or after
+  clusters, pointer lists anywhere).
+- Entries: `entries()`, `getEntry()`, `getEntryCount()`, `getMainEntry()`
+  and `findEntry()` (binary search over the path-sorted pointer list).
+  Empty titles fall back to the path, per the spec.
+- Content: `getContent()` (follows redirect chains, with loop detection),
+  `getBlob()`, `getMarkdown()` (league/html-to-markdown) and
+  `getReferences()` (images, CSS, scripts, media; internal ones resolved to
+  entries, filterable by type or extension).
+- Clusters: compression ids per the spec (0/1 none, 2 zlib, 3 bzip2,
+  4 xz, 5 zstd), extended (8-byte offset) clusters, and a fallback for raw
+  payloads stored under a non-zero id. Native extensions are used when
+  present, otherwise the `python3`, `bzip2`, `xz` and `zstd` CLIs.
+- Memory stays bounded on multi-GB archives: directory pointers are read on
+  demand in 8 KiB pages, and decompressed clusters live in a byte-budget
+  LRU (`open($path, $clusterCacheBytes)`, 64 MiB by default, 0 disables).
+- `extract()`: byte-identical to `zimdump dump` (zim-tools 3.2.0, 3.5.0 and
+  3.8.0) — cluster order, `_exceptions/` parking for unwritable paths,
+  meta-refresh pages for redirects (`redirects: false` skips them), only the
+  C namespace for format 6.1+ and `<namespace>/` directories for older
+  archives. Throws when a file cannot be written even under `_exceptions/`.
+- `validate()`: header, checksum, title index, pointer lists, every dirent,
+  namespace/path order, MIME list and main entry; `validate(true)` also
+  decompresses every cluster and merges `zimcheck` results when installed.
+- zimcheck integration that gives the same findings on every zim-tools
+  version: integrity (`-I`) and content checks run separately, results are
+  parsed by `ZimcheckReport`, and `ZimTools::version()` /
+  `libzimVersion()` report what is installed. A missing header title index
+  (omitted by current writers; rejected by libzim 8.2.1 and 9.2.3, accepted
+  by 9.8.2) is a warning, not an error.
+- `bin/zim-tools-docker`: run the test suite against any published
+  zim-tools image without installing it.
+- Demo page (`index.php`, ddev) with environment report, on-demand
+  validation and an entry browser.
+
+### Changed since the unreleased `main` history
+
+For anyone who used the code before this release:
+
+- `ZimTools::zimcheck()` takes check flags and returns a `ZimcheckReport`
+  instead of an array; the merged `zimcheck` summary entry became
+  `zimcheck.integrity` and `zimcheck.content`.
+- `getContent($index, false)` on a redirect throws instead of returning `''`.
+- `extract()` writes only the C namespace for format 6.1+ archives, adds
+  redirect pages, and writes in cluster order.
+- `Decompressor` constants follow the spec (`ZLIB` is 2, `LZMA` is 4).
+- The package is `erroneousbosch/php-zim`.
+
+[Unreleased]: https://github.com/ErroneousBosch/php-zim/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ErroneousBosch/php-zim/releases/tag/v0.1.0
