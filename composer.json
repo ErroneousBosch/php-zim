@@ -1,5 +1,5 @@
 {
-    "name": "hopkins-lutz/php-zim",
+    "name": "erroneousbosch/php-zim",
     "description": "Read OpenZIM files in pure PHP: validation, listing, extraction and HTML-to-Markdown conversion (zimcheck/zimdump equivalents).",
     "type": "library",
     "license": "MIT",
