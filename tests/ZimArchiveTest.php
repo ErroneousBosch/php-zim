@@ -183,27 +183,22 @@ final class ZimArchiveTest extends TestCase
         if (!ZimTools::available('zimcheck')) {
             return;
         }
-        $zimcheck = array_values(array_filter(
-            $checks,
-            static fn (array $c): bool => str_starts_with($c['check'], 'zimcheck'),
-        ));
-        $unusable = array_filter(
-            $zimcheck,
-            static fn (array $c): bool => $c['check'] === 'zimcheck' && str_contains($c['message'], 'no parsable JSON'),
-        );
-        if ($unusable !== []) {
-            // zimcheck without --json (older zim-tools): validate() degrades to
-            // a warning instead of failing
-            self::assertSame('warning', array_values($unusable)[0]['level']);
-            return;
+        $byCheck = [];
+        foreach ($checks as $c) {
+            $byCheck[$c['check']][] = $c;
         }
+        // Same result on every zim-tools version: integrity and content run
+        // separately, so content findings survive libzim's verdict. libzim
+        // rejects the sample's missing header title index, which current
+        // writers (mwoffliner here) omit: reported, but only as a warning.
+        $integrity = $byCheck['zimcheck.integrity'][0] ?? null;
+        self::assertNotNull($integrity, 'zimcheck integrity verdict must be reported; got ' . json_encode(array_keys($byCheck)));
+        self::assertFalse($integrity['ok']);
+        self::assertSame('warning', $integrity['level']);
+        self::assertStringContainsString('title index', $integrity['message']);
+        self::assertStringContainsString('zimcheck ' . ZimTools::version('zimcheck'), $integrity['message']);
         // the sample really is missing the link target Template:Clade/styles.css
-        $merged = array_filter(
-            $zimcheck,
-            static fn (array $c): bool => $c['check'] === 'zimcheck.url_internal' && !$c['ok'],
-        );
-        self::assertNotSame([], $merged, 'zimcheck findings must be merged when the tool is installed; got '
-            . json_encode(array_slice($zimcheck, 0, 5)));
+        self::assertArrayHasKey('zimcheck.url_internal', $byCheck, 'zimcheck content findings must be merged; got ' . json_encode(array_keys($byCheck)));
     }
 
     public function testExtract(): void

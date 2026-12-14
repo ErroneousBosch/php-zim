@@ -623,37 +623,7 @@ final class ZimArchive
                 : "$bad clusters failed");
 
             if (ZimTools::available('zimcheck')) {
-                try {
-                    $report = ZimTools::zimcheck($this->path);
-                } catch (\RuntimeException $e) {
-                    $add('zimcheck', false, $e->getMessage(), 'warning');
-                    $report = null;
-                }
-                if ($report !== null) {
-                    $logs = $report['logs'] ?? [];
-                    foreach (is_array($logs) ? $logs : [] as $log) {
-                        if (!is_array($log)) {
-                            continue;
-                        }
-                        $add(
-                            'zimcheck.' . self::scalar($log['check'] ?? '?'),
-                            false,
-                            self::scalar($log['message'] ?? ''),
-                            self::scalar($log['level'] ?? 'ERROR') === 'WARNING' ? 'warning' : 'error'
-                        );
-                    }
-                    if ($logs === []) {
-                        $add(
-                            'zimcheck',
-                            (bool) ($report['status'] ?? false),
-                            sprintf(
-                                'zimcheck %s: %s',
-                                self::scalar($report['zimcheck_version'] ?? '?'),
-                                ($report['status'] ?? false) ? 'no issues' : 'reported failure without logs'
-                            )
-                        );
-                    }
-                }
+                $this->mergeZimcheck($add);
             }
         }
 
@@ -661,6 +631,53 @@ final class ZimArchive
     }
 
     // -------------------------------------------------------------- internal
+
+    /**
+     * Runs zimcheck twice, integrity (-I) and content checks, so that the
+     * outcome does not depend on the zim-tools version: since 3.4.2 a failing
+     * integrity test makes an all-in-one run skip every content check.
+     *
+     * @param callable(string, bool, string, string=): void $add
+     */
+    private function mergeZimcheck(callable $add): void
+    {
+        $tools = sprintf(
+            'zimcheck %s, libzim %s',
+            ZimTools::version('zimcheck') ?? '?',
+            ZimTools::libzimVersion('zimcheck') ?? '?',
+        );
+        foreach (['integrity' => ZimTools::ZIMCHECK_INTEGRITY, 'content' => ZimTools::ZIMCHECK_CONTENT] as $run => $flags) {
+            try {
+                $report = ZimTools::zimcheck($this->path, $flags);
+            } catch (\RuntimeException $e) {
+                $add("zimcheck.$run", false, "$tools: " . $e->getMessage(), 'warning');
+                continue;
+            }
+            foreach ($report->findings as $finding) {
+                $add('zimcheck.' . $finding['check'], false, $finding['message'], $finding['level']);
+            }
+            if ($report->findings !== []) {
+                continue;
+            }
+            if ($report->passed) {
+                $add("zimcheck.$run", true, "$tools: no $run issues");
+                continue;
+            }
+            $reasons = $report->reasons();
+            $message = "$tools: $run check failed" . ($reasons === [] ? ' (no details reported)' : ': ' . implode(' ', $reasons));
+            $level = 'error';
+            if ($run === 'integrity' && $this->header['titleIdxPos'] === -1 && $reasons !== []
+                && array_filter($reasons, static fn (string $r): bool => stripos($r, 'title index') === false) === []) {
+                // libzim's TITLE_INDEX check rejects archives without a header
+                // title index; current writers (mwoffliner, sotoki) omit it and
+                // ship X/listing/titleOrdered/v1 instead, so this is not damage
+                $message .= ' (libzim rejects archives without a header title index, which current writers omit;'
+                    . ' readers use X/listing/titleOrdered/v1)';
+                $level = 'warning';
+            }
+            $add("zimcheck.$run", false, $message, $level);
+        }
+    }
 
     private function followRedirects(Dirent $entry): Dirent
     {
@@ -1012,12 +1029,6 @@ final class ZimArchive
             throw new \RuntimeException("Cannot unpack '$format' from " . strlen($data) . ' bytes');
         }
         return $values[1];
-    }
-
-    /** Renders any JSON-scalar value as string; non-scalars become '?'. */
-    private static function scalar(mixed $value): string
-    {
-        return is_scalar($value) ? (string) $value : '?';
     }
 
     /** @return string[] */

@@ -1,0 +1,28 @@
+{
+  "zimcheck_version" : "3.2.0",
+  "checks" : [
+    "empty",
+    "metadata",
+    "favicon",
+    "main_page",
+    "redundant",
+    "url_internal",
+    "url_external",
+    "redirect"
+  ],
+  "file_name" : "openZIM_wikiciv_en_all_maxi.zim",
+  "file_uuid" : "4b0384a5-3ab0-251c-ff9c-ad1223d84a61",
+  "status" : false,
+  "logs" : [
+    {
+      "check" : "url_internal",
+      "level" : "ERROR",
+      "message" : "The following links:\n- Template:Clade/styles.css\n(Template:Clade/styles.css) were not found in article Module:Clade",
+      "links" : [
+        "Template:Clade/styles.css"
+      ],
+      "normalized_link" : "Template:Clade/styles.css",
+      "path" : "Module:Clade"
+    }
+  ]
+}

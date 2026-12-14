@@ -77,8 +77,10 @@ $envRows = [
     'ext-zlib' => extension_loaded('zlib') ? 'loaded' : 'missing (CLI fallback)',
     'ext-zstd' => extension_loaded('zstd') ? 'loaded' : 'missing (CLI fallback)',
     'ext-bz2' => extension_loaded('bz2') ? 'loaded' : 'missing (CLI fallback)',
-    'zimcheck CLI' => $zimcheck ? 'installed (merged into validation)' : 'not installed (native checks only)',
-    'zimdump CLI' => ZimTools::available('zimdump') ? 'installed' : 'not installed',
+    'zimcheck CLI' => $zimcheck
+        ? sprintf('%s (libzim %s), merged into validation', ZimTools::version('zimcheck') ?? 'unknown version', ZimTools::libzimVersion('zimcheck') ?? '?')
+        : 'not installed (native checks only)',
+    'zimdump CLI' => ZimTools::available('zimdump') ? (ZimTools::version('zimdump') ?? 'unknown version') : 'not installed',
 ];
 ?>
 <!doctype html>

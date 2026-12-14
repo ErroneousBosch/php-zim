@@ -59,7 +59,7 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   largest single cluster.
 - `validate(true)` also runs the `zimcheck` CLI when installed and merges its
   findings in as `zimcheck.*` entries; without the tool only the built-in
-  checks run.
+  checks run. See [zim-tools versions](#zim-tools-versions).
 - The title index is not parsed (many writers omit it); `findEntry()`
   binary-searches the path-sorted directory pointer list instead, and
   `validate()` reports archives that break that order (`path-order`).
@@ -89,6 +89,33 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 - Compression ids follow the ZIM spec: 0 and 1=none, 2=zlib, 3=bzip2,
   4=lzma (xz), 5=zstd. Clusters whose payload does not match their codec id are retried as raw
   (some writers emit raw data under a non-zero id).
+
+## zim-tools versions
+
+The library never needs zim-tools, but `validate(true)` merges `zimcheck`
+results and `extract()` is tested byte-for-byte against `zimdump`. Their
+behaviour differs by version, so the library adapts:
+
+- **zimcheck runs twice**: libzim's integrity test alone (`-I`), then the
+  content checks (`ZimTools::ZIMCHECK_CONTENT`). Since zim-tools 3.4.2 a
+  failing integrity test makes an all-in-one run skip every content check
+  (its JSON is then just `status: false` with no logs); split runs give the
+  same findings on every version.
+- The integrity verdict is reported as `zimcheck.integrity` with the
+  zim-tools/libzim versions and libzim's reason (printed only on stderr).
+  libzim rejects archives without a header title index, which current
+  writers such as mwoffliner and sotoki omit (they ship
+  `X/listing/titleOrdered/v1` instead); that case is a warning, anything else
+  an error.
+- `ZimcheckReport` parses the JSON with every field optional (the schema is
+  unchanged from 3.2.0 to 3.8.0, but 3.8.0 streams logs and may add `quick`).
+- `ZimTools::version()` / `libzimVersion()` read `--version` output.
+
+| zim-tools (libzim) | zimcheck merge | zimdump byte-identical |
+|--------------------|----------------|------------------------|
+| 3.2.0 (8.2.1)      | verified locally | verified locally |
+| 3.5.0 (9.2.3)      | tested in CI (Ubuntu) | verified in CI (Ubuntu) |
+| 3.8.0              | JSON shape checked against source | not tested (no zimdump changes since 3.4.1 affect `dump`) |
 
 ## Demo page (ddev)
 
