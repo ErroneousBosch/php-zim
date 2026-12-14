@@ -431,7 +431,90 @@ final class ZimArchive
      */
     public function getChunks(int $index, int $maxChars = 2000, int $overlapChars = 0, bool $resolveRedirects = true): array
     {
-        return Chunker::chunk($this->getCleanHtml($index, $resolveRedirects), $maxChars, $overlapChars);
+        return Chunker::chunk(
+            $this->getCleanHtml($index, $resolveRedirects),
+            $maxChars,
+            $overlapChars,
+            $this->getArchiveKey() . "\0" . $this->getEntry($index)->path,
+        );
+    }
+
+    /**
+     * A key for this archive that survives new releases: the Name
+     * metadata plus Flavour (maxi and nopic builds share a Name), e.g.
+     * "wikiciv_en_all/maxi". Falls back to the UUID, which changes with
+     * every release, when Name is missing. Chunk ids are derived from it.
+     */
+    public function getArchiveKey(): string
+    {
+        $metadata = $this->getMetadata();
+        $name = trim($metadata['Name'] ?? '');
+        if ($name === '') {
+            return bin2hex($this->getUuid());
+        }
+        $flavour = trim($metadata['Flavour'] ?? '');
+        return $flavour === '' ? $name : "$name/$flavour";
+    }
+
+    /**
+     * A fingerprint (xxh128, hex) of the entry's raw content, following
+     * redirects; store it to tell later whether an article changed.
+     */
+    public function getContentHash(int $index): string
+    {
+        return hash('xxh128', $this->getContent($index));
+    }
+
+    /**
+     * Articles that differ between $old (an earlier release of the same
+     * archive) and this one, compared by path and raw content. Both
+     * archives' articles() are walked side by side in path order, so
+     * memory stays constant; each common article is read from both.
+     *
+     * Yields ['change' => 'added'|'removed'|'changed', 'path' => string,
+     * 'index' => entry index here or null, 'oldIndex' => entry index in
+     * $old or null], in path order. Raw content changes when the scraper
+     * changes its page template, which can mark most articles changed;
+     * content-derived chunk ids keep the re-embedding to chunks whose text
+     * actually changed.
+     *
+     * Archives whose pointer list breaks path order (validate() reports
+     * 'path-order') give unreliable results.
+     *
+     * @return \Generator<int, array{change: 'added'|'removed'|'changed', path: string, index: int|null, oldIndex: int|null}>
+     */
+    public function diff(self $old, bool $frontOnly = false): \Generator
+    {
+        $new = $this->articles($frontOnly);
+        $previous = $old->articles($frontOnly);
+        while (true) {
+            $n = $new->valid() ? $new->current() : null;
+            $o = $previous->valid() ? $previous->current() : null;
+            if ($n === null) {
+                if ($o === null) {
+                    return;
+                }
+                $cmp = 1;
+            } else {
+                $cmp = $o === null ? -1 : strcmp($n->path, $o->path);
+            }
+            if ($cmp < 0) {
+                yield ['change' => 'added', 'path' => $n->path, 'index' => $n->index, 'oldIndex' => null];
+                $new->next();
+                continue;
+            }
+            if ($cmp > 0) {
+                yield ['change' => 'removed', 'path' => $o->path, 'index' => null, 'oldIndex' => $o->index];
+                $previous->next();
+                continue;
+            }
+            // the same path in both
+            if ($this->getContent($n->index) !== $old->getContent($o->index)) {
+                yield ['change' => 'changed', 'path' => $n->path, 'index' => $n->index, 'oldIndex' => $o->index];
+            }
+            $new->next();
+            $previous->next();
+        }
     }
 
     /** MIME types whose content getReferences() scans for resource references. */

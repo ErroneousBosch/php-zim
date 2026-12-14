@@ -22,9 +22,18 @@ use Dom\Node;
  * $overlapChars repeats the end of the previous chunk (from a word
  * boundary) at the start of the next one in the same section, as far as
  * the budget allows; chunks never exceed $maxChars.
+ *
+ * Every chunk gets a content-derived id: a version-5 UUID of $scope, its
+ * heading trail and its text (plus a counter for repeats within one
+ * call). Unchanged chunks keep their id when other parts of an article
+ * change, so a re-index only needs to embed ids it has not stored and
+ * delete stored ids that are gone.
  */
 final class Chunker
 {
+    /** UUID namespace for chunk ids (random, fixed forever: changing it changes every id). */
+    public const ID_NAMESPACE = '5752589b-5837-41af-877f-e84fe99b395e';
+
     private const HEADINGS = ['H1' => 1, 'H2' => 2, 'H3' => 3, 'H4' => 4, 'H5' => 5, 'H6' => 6];
 
     /** Rendered as one block (unless they contain block-level structure, like layout tables). */
@@ -41,9 +50,11 @@ final class Chunker
     private const LAYOUT_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, pre, table, div';
 
     /**
+     * @param string $scope identifies the document, e.g. archive and path;
+     *                      part of every chunk id
      * @return list<Chunk>
      */
-    public static function chunk(string $html, int $maxChars = 2000, int $overlapChars = 0): array
+    public static function chunk(string $html, int $maxChars = 2000, int $overlapChars = 0, string $scope = ''): array
     {
         if ($maxChars < 1) {
             throw new \InvalidArgumentException('maxChars must be >= 1');
@@ -73,6 +84,13 @@ final class Chunker
         }
         if ($section !== []) {
             self::emit($chunks, $section, $headings, $maxChars, $overlapChars);
+        }
+
+        $seen = [];
+        foreach ($chunks as $i => [$chunkHeadings, $text]) {
+            $key = implode("\x1f", $chunkHeadings) . "\0" . $text;
+            $repeat = $seen[$key] = ($seen[$key] ?? -1) + 1;
+            $chunks[$i] = new Chunk($i, $text, $chunkHeadings, self::uuid5("$scope\0$key\0$repeat"));
         }
         return $chunks;
     }
@@ -146,7 +164,7 @@ final class Chunker
     // -------------------------------------------------------------- packing
 
     /**
-     * @param list<Chunk> $chunks
+     * @param list<array{list<string>, string}> $chunks [headings, text]
      * @param list<string> $section block texts
      * @param list<string> $headings
      * @param positive-int $max
@@ -160,7 +178,7 @@ final class Chunker
             }
         }
         foreach (self::pack($units, $max, $overlap) as [$text]) {
-            $chunks[] = new Chunk(count($chunks), $text, $headings);
+            $chunks[] = [$headings, $text];
         }
     }
 
@@ -246,6 +264,20 @@ final class Chunker
         }
         // drop the partial first word
         return trim(preg_replace('/^\S*\s+/u', '', $tail, 1) ?? '');
+    }
+
+    /** RFC 4122 version-5 (SHA-1, name-based) UUID of $name in ID_NAMESPACE. */
+    public static function uuid5(string $name): string
+    {
+        $hash = sha1((string) hex2bin(str_replace('-', '', self::ID_NAMESPACE)) . $name);
+        return sprintf(
+            '%s-%s-%04x-%04x-%s',
+            substr($hash, 0, 8),
+            substr($hash, 8, 4),
+            (hexdec(substr($hash, 12, 4)) & 0x0fff) | 0x5000,
+            (hexdec(substr($hash, 16, 4)) & 0x3fff) | 0x8000,
+            substr($hash, 20, 12),
+        );
     }
 
     private static function len(string $text): int

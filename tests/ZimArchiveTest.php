@@ -125,6 +125,29 @@ final class ZimArchiveTest extends TestCase
         self::assertSame($sorted, $clusters);
     }
 
+    public function testArchiveKeyHashAndChunkIds(): void
+    {
+        $zim = self::zim();
+        self::assertSame('wikiciv_en_all/maxi', $zim->getArchiveKey());
+
+        $index = $zim->findEntry('Water', 'C')?->index;
+        self::assertNotNull($index);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $zim->getContentHash($index));
+        self::assertSame($zim->getContentHash($index), $zim->getContentHash($index));
+        self::assertNotSame($zim->getContentHash($index), $zim->getContentHash($index + 1));
+
+        $chunks = $zim->getChunks($index);
+        $ids = array_column($chunks, 'id');
+        self::assertCount(count($chunks), array_unique($ids));
+        // ids are reproducible from a fresh handle
+        self::assertSame($ids, array_column(ZimArchive::open(self::ZIM)->getChunks($index), 'id'));
+    }
+
+    public function testDiffAgainstItselfIsEmpty(): void
+    {
+        self::assertSame([], iterator_to_array(self::zim()->diff(ZimArchive::open(self::ZIM)), false));
+    }
+
     public function testHtmlContent(): void
     {
         foreach (self::zim()->entries() as $entry) {

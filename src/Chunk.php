@@ -11,11 +11,13 @@ final readonly class Chunk
      * @param int $ordinal position within the article, from 0
      * @param string $text plain text (see HtmlCleaner::toText())
      * @param list<string> $headings the headings this chunk sits under, outermost first
+     * @param string $id content-derived UUID (see Chunker::chunk()); '' when built by hand
      */
     public function __construct(
         public int $ordinal,
         public string $text,
         public array $headings,
+        public string $id = '',
     ) {
     }
 

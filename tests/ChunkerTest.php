@@ -125,6 +125,41 @@ final class ChunkerTest extends TestCase
         self::assertSame("Water\n\nText.", (new Chunk(0, 'Text.', []))->withContext('Water'));
     }
 
+    public function testUuid5MatchesPythonUuidModule(): void
+    {
+        // python3 -c 'import uuid; print(uuid.uuid5(uuid.UUID("5752589b-5837-41af-877f-e84fe99b395e"), "..."))'
+        self::assertSame('c9f7fddf-0542-5bf9-94b2-41ed3360cc2a', Chunker::uuid5("wikiciv_en_all\0Water\0x"));
+        self::assertSame('9c484b5d-d52d-51b8-bf8d-907d2185262e', Chunker::uuid5(''));
+    }
+
+    public function testChunkIdsAreContentDerived(): void
+    {
+        $v1 = '<h2>A</h2><p>Alpha text.</p><h2>B</h2><p>Beta text.</p>';
+        $v2 = '<h2>A</h2><p>Alpha text, now edited.</p><h2>B</h2><p>Beta text.</p>';
+        $first = Chunker::chunk($v1, scope: 'doc');
+        foreach ($first as $chunk) {
+            self::assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $chunk->id);
+        }
+        self::assertSame(array_column($first, 'id'), array_column(Chunker::chunk($v1, scope: 'doc'), 'id'));
+
+        // editing section A leaves B's id alone
+        $second = Chunker::chunk($v2, scope: 'doc');
+        self::assertNotSame($first[0]->id, $second[0]->id);
+        self::assertSame($first[1]->id, $second[1]->id);
+
+        // the scope (archive + path) and the heading trail are part of the id
+        self::assertNotSame($first[1]->id, Chunker::chunk($v1, scope: 'other')[1]->id);
+        self::assertNotSame(
+            Chunker::chunk('<h2>A</h2><p>Same.</p>')[0]->id,
+            Chunker::chunk('<h2>B</h2><p>Same.</p>')[0]->id,
+        );
+
+        // identical chunks within one document still get distinct ids
+        $repeated = Chunker::chunk('<p>Same.</p><table><tr><td><p>Same.</p></td></tr></table><p>Same.</p>', maxChars: 6);
+        self::assertCount(3, $repeated);
+        self::assertCount(3, array_unique(array_column($repeated, 'id')));
+    }
+
     public function testRejectsBadSizes(): void
     {
         $this->expectException(\InvalidArgumentException::class);

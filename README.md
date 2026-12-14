@@ -53,6 +53,16 @@ $html = $zim->getCleanHtml($index);  // main content only, as an HTML fragment
 foreach ($zim->getChunks($index, maxChars: 2000, overlapChars: 200) as $chunk) {
     $chunk->headings;                  // ['History', 'Early period']
     $chunk->withContext($entry->title);  // "Water › History › Early period\n\n<text>"
+    $chunk->id;                        // content-derived UUID (v5)
+}
+
+$zim->getArchiveKey();          // 'wikiciv_en_all/maxi' (Name/Flavour; stable across releases)
+$zim->getContentHash($index);   // xxh128 of the raw content
+
+// re-index after a new release: only touch what changed
+$new = OpenZim\ZimArchive::open('wikiciv_en_all_maxi_2026-12.zim');
+foreach ($new->diff(OpenZim\ZimArchive::open('wikiciv_en_all_maxi_2026-11.zim')) as $change) {
+    // $change: ['change' => 'added'|'removed'|'changed', 'path' => ..., 'index' => ..., 'oldIndex' => ...]
 }
 $zim->extract('./out');           // zimdump-identical dump, redirects as HTML pages
 $zim->extract('./out', redirects: false);  // content only
@@ -107,6 +117,17 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   containers. `overlapChars` repeats the previous chunk's tail, from a
   sentence boundary where possible; chunks never exceed `maxChars`. Short
   sections give short chunks.
+- Chunk ids are version-5 UUIDs of the archive key, the entry path, the
+  heading trail and the chunk text, so an unchanged chunk keeps its id when
+  the rest of its article changes. To re-index a changed article, embed the
+  ids you have not stored and delete stored ids for that path that are
+  gone. UUIDs suit every vector store, including those that accept only
+  UUIDs or integers (Qdrant).
+- `diff()` walks both archives' `articles()` in path order side by side
+  (constant memory; ~7 s for 165k articles) and compares raw content. A
+  scraper template change can mark most articles changed; content-derived
+  chunk ids still limit re-embedding to text that changed (88% of chunks
+  kept their id between the installgentoo maxi and nopic builds).
 - `getReferences()` scans resource-bearing tags (`img`, `link`, `script`,
   `source`, `video`, `audio`, `embed`, `object`, `track`, `iframe`, inline
   CSS `url()`), resolves internal references relative to the entry's

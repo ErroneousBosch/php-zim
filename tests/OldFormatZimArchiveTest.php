@@ -83,4 +83,53 @@ final class OldFormatZimArchiveTest extends TestCase
         // the header title index is a bare u32 list of articleCount entries
         self::assertSame("Title index: $entries entries", $checks['title-index']['message']);
     }
+
+    public function testDiffBetweenFlavours(): void
+    {
+        $maxiFile = __DIR__ . '/../installgentoo_en_all_maxi_2019-09.zim';
+        $nopicFile = __DIR__ . '/../installgentoo_en_all_nopic_2019-09.zim';
+        if (!is_file($maxiFile) || !is_file($nopicFile)) {
+            self::markTestSkipped('installgentoo archives not present');
+        }
+        $maxi = ZimArchive::open($maxiFile);
+        $nopic = ZimArchive::open($nopicFile);
+        self::assertSame('installgentoo_en_all/_maxi', $maxi->getArchiveKey());
+        self::assertSame('installgentoo_en_all/_nopic', $nopic->getArchiveKey());
+
+        // same articles; image markup differs in 183 of them
+        $changes = iterator_to_array($maxi->diff($nopic), false);
+        self::assertCount(183, $changes);
+        $paths = [];
+        foreach ($changes as $change) {
+            self::assertSame('changed', $change['change']);
+            self::assertSame($change['path'], $maxi->getEntry((int) $change['index'])->path);
+            self::assertSame($change['path'], $nopic->getEntry((int) $change['oldIndex'])->path);
+            self::assertNotSame($maxi->getContentHash((int) $change['index']), $nopic->getContentHash((int) $change['oldIndex']));
+            $paths[] = $change['path'];
+        }
+        $sorted = $paths;
+        sort($sorted, SORT_STRING);
+        self::assertSame($sorted, $paths);
+    }
+
+    public function testDiffReportsAddedAndRemoved(): void
+    {
+        $file = __DIR__ . '/../installgentoo_en_all_nopic_2019-09.zim';
+        $other = __DIR__ . '/../openZIM_wikiciv_en_all_maxi.zim';
+        if (!is_file($file) || !is_file($other)) {
+            self::markTestSkipped('sample archives not present');
+        }
+        // two unrelated archives: every path is added or removed, except shared ones
+        $new = ZimArchive::open($file);
+        $old = ZimArchive::open($other);
+        $newPaths = array_map(fn ($e) => $e->path, iterator_to_array($new->articles(), false));
+        $oldPaths = array_map(fn ($e) => $e->path, iterator_to_array($old->articles(), false));
+        $byType = ['added' => [], 'removed' => [], 'changed' => []];
+        foreach ($new->diff($old) as $change) {
+            $byType[$change['change']][] = $change['path'];
+        }
+        self::assertSame(array_values(array_diff($newPaths, $oldPaths)), $byType['added']);
+        self::assertSame(array_values(array_diff($oldPaths, $newPaths)), $byType['removed']);
+        self::assertSame(array_values(array_intersect($newPaths, $oldPaths)), $byType['changed']);
+    }
 }

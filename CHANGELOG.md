@@ -24,6 +24,10 @@ between minor versions).
 - `getChunks()` / `Chunker`: heading-aware chunking of cleaned content
   into `Chunk` objects (text, ordinal, heading trail, `withContext()`),
   sized in characters with optional overlap.
+- Re-indexing support: content-derived chunk ids (`Chunk::$id`, UUID v5),
+  `getArchiveKey()` (Name/Flavour, stable across releases),
+  `getContentHash()` (xxh128) and `diff()` (added/removed/changed
+  articles between two releases, constant memory).
 - sotoki cleaning labels the question and answers as h1 and demotes
   headings inside posts, so they stay under their answer.
 - `ext-dom` is now a declared requirement (previously pulled in only by
