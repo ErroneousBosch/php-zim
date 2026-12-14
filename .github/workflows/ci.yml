@@ -69,8 +69,14 @@ jobs:
 
       - run: composer install --no-interaction --no-progress --prefer-dist
 
-      # the ~2 GB large-archive group is not available in CI
-      - run: vendor/bin/phpunit --exclude-group large-archive
+      # the ~2 GB large-archive group is not available in CI; failures are
+      # also emitted as annotations (readable without access to the logs)
+      - name: PHPUnit
+        run: |
+          status=0
+          vendor/bin/phpunit --exclude-group large-archive --log-junit junit.xml || status=$?
+          php .github/scripts/junit-annotations.php junit.xml
+          exit $status
 
   quality:
     name: PHPStan & PHP CS Fixer
