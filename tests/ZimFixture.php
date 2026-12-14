@@ -30,8 +30,9 @@ final class ZimFixture
     /**
      * @param callable(string): string $compress compresses cluster 1's blob data for $codec
      * @param int $minor header minor version: >= 1 is the new namespace scheme, 0 the old one
+     * @param bool $extended cluster 1 uses 8-byte blob offsets (info bit 0x10)
      */
-    public static function build(string $file, int $codec, callable $compress, int $minor = 1): void
+    public static function build(string $file, int $codec, callable $compress, int $minor = 1, bool $extended = false): void
     {
         $mimeList = "text/html\0text/plain\0\0";
         $dirents = [
@@ -42,7 +43,7 @@ final class ZimFixture
         ];
         $clusters = [
             "\x01" . self::blobData(['<html><body>alpha</body></html>']),
-            chr($codec & 0x0F) . $compress(self::blobData(['bravo', '<p>charlie</p>'])),
+            chr(($codec & 0x0F) | ($extended ? 0x10 : 0)) . $compress(self::blobData(['bravo', '<p>charlie</p>'], $extended)),
         ];
 
         $mimePos = 80;
@@ -88,14 +89,16 @@ final class ZimFixture
     }
 
     /** @param string[] $blobs */
-    private static function blobData(array $blobs): string
+    private static function blobData(array $blobs, bool $extended = false): string
     {
-        $offset = 4 * (count($blobs) + 1);
+        $unit = $extended ? 8 : 4;
+        $format = $extended ? 'P' : 'V';
+        $offset = $unit * (count($blobs) + 1);
         $table = '';
         foreach ($blobs as $blob) {
-            $table .= pack('V', $offset);
+            $table .= pack($format, $offset);
             $offset += strlen($blob);
         }
-        return $table . pack('V', $offset) . implode('', $blobs);
+        return $table . pack($format, $offset) . implode('', $blobs);
     }
 }

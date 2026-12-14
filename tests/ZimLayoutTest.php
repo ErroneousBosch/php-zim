@@ -69,6 +69,37 @@ final class ZimLayoutTest extends TestCase
         self::assertSame([], array_values($errors));
     }
 
+    /** @return array<string, array{int}> */
+    public static function extendedCodecs(): array
+    {
+        return ['none (1)' => [1], 'zlib (2)' => [2]];
+    }
+
+    #[DataProvider('extendedCodecs')]
+    public function testReadsExtendedClusters(int $codec): void
+    {
+        $this->file = (string) tempnam(sys_get_temp_dir(), 'zimfixture');
+        ZimFixture::build(
+            $this->file,
+            $codec,
+            static fn (string $d): string => $codec === 2 ? (string) gzcompress($d) : $d,
+            extended: true,
+        );
+        $zim = ZimArchive::open($this->file);
+        foreach (ZimFixture::BLOBS as [$cluster, $blob, $content]) {
+            self::assertSame($content, $zim->getBlob($cluster, $blob));
+        }
+        try {
+            $zim->getBlob(1, 2);
+            self::fail('extended cluster 1 holds 2 blobs');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('holds 2 blobs', $e->getMessage());
+        }
+        $errors = array_filter($zim->validate(true), static fn (array $c): bool => !$c['ok'] && $c['level'] === 'error'
+            && !str_starts_with($c['check'], 'zimcheck'));
+        self::assertSame([], array_values($errors));
+    }
+
     public function testEmptyTitleFallsBackToPath(): void
     {
         $zim = $this->build(1, static fn (string $d): string => $d);
@@ -161,13 +192,25 @@ final class ZimLayoutTest extends TestCase
         self::assertFileDoesNotExist("$plain/r2");
     }
 
+    public function testExtractParksCollisionsLikeZimdump(): void
+    {
+        $dir = $this->tempDir();
+        self::assertSame(6, ZimArchive::open(__DIR__ . '/fixtures/collisions.zim')->extract($dir));
+        self::assertStringEqualsFile("$dir/_exceptions/a%2fb", 'AB');
+        // zimdump computes redirect URLs from the original paths, even for
+        // pages parked in (or pointing into) _exceptions/
+        self::assertStringContainsString('url=../top"', (string) file_get_contents("$dir/_exceptions/a%2fr"));
+        self::assertStringContainsString('url=a/b"', (string) file_get_contents("$dir/r"));
+    }
+
     /** Byte-for-byte comparison with the real tool, when installed. */
     public function testExtractMatchesZimdumpOutput(): void
     {
         if (!ZimTools::available('zimdump')) {
             self::markTestSkipped('zimdump not installed');
         }
-        foreach ([self::REDIRECTS, __DIR__ . '/../openZIM_wikiciv_en_all_maxi.zim'] as $archive) {
+        $archives = [self::REDIRECTS, __DIR__ . '/fixtures/collisions.zim', __DIR__ . '/../openZIM_wikiciv_en_all_maxi.zim'];
+        foreach ($archives as $archive) {
             if (!is_file($archive)) {
                 continue;
             }

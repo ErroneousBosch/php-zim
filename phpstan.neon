@@ -3,5 +3,6 @@ parameters:
     paths:
         - src
         - tests
+        - index.php
     excludePaths:
         - tests/fixtures

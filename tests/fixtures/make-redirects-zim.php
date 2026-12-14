@@ -5,6 +5,7 @@
 // Its zimdump output (zim-tools 3.2.0) is the reference for
 // ZimArchive::extract() redirect pages. Not part of the test suite:
 //   php tests/fixtures/make-redirects-zim.php tests/fixtures/redirects.zim
+// COLLIDE=1 builds tests/fixtures/collisions.zim (_exceptions/ handling).
 // Set ALLCHARS=1 to build the one-redirect-per-ASCII-char variant used to
 // derive the escaping rules.
 $content = ['a/b/target.html' => 'T', 'top' => 'TOP', 'x y%&é.html' => 'SPECIAL', 'dir/index' => 'D'];
@@ -14,6 +15,12 @@ $redirects = [
     'a/b/r7' => 'a/b/target.html',
 ];
 $redirects['deep/er/r6'] = 'dir/index';
+if (getenv('COLLIDE')) {
+    // file 'a' blocks directory 'a/': a/b and the redirect page a/r are
+    // parked in _exceptions/ (tests/fixtures/collisions.zim)
+    $content = ['a' => 'A', 'a/b' => 'AB', 'top' => 'T'];
+    $redirects = ['a/r' => 'top', 'r' => 'a/b', 'x/y' => 'a/b'];
+}
 if (getenv('ALLCHARS')) {
     // one target per printable ASCII char (except '/'), each with a redirect
     $content = ['top' => 'TOP']; $redirects = [];

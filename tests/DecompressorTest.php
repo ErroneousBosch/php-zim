@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace OpenZim\Tests;
 
 use OpenZim\Decompressor;
+use OpenZim\ZimTools;
 use PHPUnit\Framework\TestCase;
 
 final class DecompressorTest extends TestCase
@@ -18,7 +19,7 @@ final class DecompressorTest extends TestCase
     public function testCliFallbackWithoutExtensions(): void
     {
         foreach (['python3', 'zstd', 'bzip2', 'xz'] as $tool) {
-            if (shell_exec('command -v ' . $tool) === null) {
+            if (!ZimTools::available($tool)) {
                 self::markTestSkipped("`$tool` not installed; cannot exercise the CLI fallback");
             }
         }

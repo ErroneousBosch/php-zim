@@ -7,8 +7,14 @@ require __DIR__ . '/vendor/autoload.php';
 use OpenZim\ZimArchive;
 use OpenZim\ZimTools;
 
+/** A string query parameter; arrays (?x[]=...) and absent params give $default. */
+$param = static function (string $name, string $default = ''): string {
+    $value = $_GET[$name] ?? null;
+    return is_string($value) ? $value : $default;
+};
+
 $root = __DIR__;
-$fileParam = (string) ($_GET['file'] ?? 'openZIM_wikiciv_en_all_maxi.zim');
+$fileParam = $param('file', 'openZIM_wikiciv_en_all_maxi.zim');
 $path = realpath($root . '/' . $fileParam) ?: realpath($fileParam);
 if ($path === false || !str_starts_with($path, $root . DIRECTORY_SEPARATOR) || !str_ends_with(strtolower($path), '.zim')) {
     http_response_code(400);
@@ -19,14 +25,14 @@ $zim = ZimArchive::open($path);
 $header = $zim->getHeader();
 // validation reads the whole file (MD5) and, when deep, decompresses every
 // cluster and runs zimcheck: opt-in via ?validate=quick|deep
-$validate = (string) ($_GET['validate'] ?? '');
+$validate = $param('validate');
 $checks = match ($validate) {
     'quick' => $zim->validate(false),
     'deep' => $zim->validate(true),
     default => null,
 };
 
-$q = trim((string) ($_GET['q'] ?? ''));
+$q = trim($param('q'));
 // stream the entries: keep only the rows shown, count the rest
 $matchCount = 0;
 $shown = [];
@@ -43,9 +49,10 @@ foreach ($zim->entries() as $entry) {
 
 $detail = $content = null;
 $detailError = null;
-if (isset($_GET['entry'])) {
+$entryParam = filter_var($param('entry'), FILTER_VALIDATE_INT);
+if (is_int($entryParam)) {
     try {
-        $detail = $zim->getEntry((int) $_GET['entry']);
+        $detail = $zim->getEntry($entryParam);
         $content = $zim->getContent($detail->index);
     } catch (\Throwable $e) {
         $detailError = $e->getMessage();
@@ -53,7 +60,7 @@ if (isset($_GET['entry'])) {
 }
 $markdown = null;
 if ($detail !== null && $content !== null && $detail->mimeType === 'text/html'
-    && ($_GET['view'] ?? '') === 'markdown') {
+    && $param('view') === 'markdown') {
     try {
         $markdown = $zim->getMarkdown($detail->index);
     } catch (\Throwable) {
@@ -92,7 +99,7 @@ code { background: #f0f0f0; padding: 0 3px; }
 </head>
 <body>
 <h1>php-zim demo</h1>
-<p>Reading <code><?= $e($path) ?></code> (<?= number_format(filesize($path)) ?> bytes)
+<p>Reading <code><?= $e($path) ?></code> (<?= number_format((int) filesize($path)) ?> bytes)
 with pure PHP<?= $zimcheck ? ' plus the zimcheck CLI for validation' : '' ?>.</p>
 
 <h2>Environment</h2>
@@ -150,11 +157,11 @@ with pure PHP<?= $zimcheck ? ' plus the zimcheck CLI for validation' : '' ?>.</p
 <?php endforeach; ?>
 </table>
 
-<?php if ($detail !== null): ?>
-<h2>Entry <?= $detail->index ?></h2>
 <?php if ($detailError !== null): ?>
+<h2>Entry <?= $e((string) $entryParam) ?></h2>
 <p class="error"><?= $e($detailError) ?></p>
-<?php else: ?>
+<?php elseif ($detail !== null): ?>
+<h2>Entry <?= $detail->index ?></h2>
 <p><?= $e($detail->namespace) ?> / <code><?= $e($detail->path) ?></code> / <?= $e($detail->mimeType) ?>
 <?= $detail->isRedirect ? '(redirect)' : '' ?><?= $content === null ? '' : ' / ' . number_format(strlen($content)) . ' bytes of content' ?><?=
     $detail->mimeType === 'text/html' && $content !== null
@@ -170,7 +177,6 @@ with pure PHP<?= $zimcheck ? ' plus the zimcheck CLI for validation' : '' ?>.</p
 (images, CSS) will not load.</p>
 <iframe sandbox srcdoc="<?= $e($content) ?>" title="Rendered entry"
  style="width: 100%; height: 40em; border: 1px solid #ccc;"></iframe>
-<?php endif; ?>
 <?php endif; ?>
 <?php endif; ?>
 <?php endif; ?>
