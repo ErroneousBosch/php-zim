@@ -17,6 +17,9 @@ between minor versions).
   scanning just the content namespace. `frontOnly` keeps the front articles
   listed in `X/listing/titleOrdered/v1` (e.g. drops paginated StackExchange
   tag listings); `clusterOrder` yields in cluster order for bulk passes.
+- `articles()` filters: `include`/`exclude` path patterns and
+  `contentOnly` (per-scraper content paths, e.g. sotoki questions only,
+  and no meta-refresh stub pages).
 - Content cleaning for text extraction: `getCleanHtml()`, `getText()` and
   `getMarkdown(clean: true)` keep an article's main content, with profiles
   chosen from the Scraper metadata (mwoffliner, sotoki, generic). The

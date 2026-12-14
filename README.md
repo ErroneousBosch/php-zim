@@ -39,8 +39,9 @@ foreach ($zim->entries() as $entry) {
     echo $entry->namespace, '/', $entry->path, ' -> ', $entry->title, "\n";
 }
 
-// HTML articles only (no redirects, resources or metadata), keyed by index
-foreach ($zim->articles(frontOnly: true, clusterOrder: true) as $index => $entry) {
+// HTML articles only (no redirects, resources or metadata), keyed by index;
+// contentOnly also drops non-content pages (StackExchange user profiles, ...)
+foreach ($zim->articles(frontOnly: true, clusterOrder: true, contentOnly: true) as $index => $entry) {
     $markdown = $zim->getMarkdown($index);
 }
 
@@ -90,6 +91,13 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   (`C`, or `A` before format 6.1). `frontOnly` keeps those listed in
   `X/listing/titleOrdered/v1`; archives without that listing (format 5)
   yield every article. `clusterOrder` reads each cluster at most once.
+  `include`/`exclude` take PCRE patterns matched against the path.
+  `contentOnly` keeps a scraper's content paths (`ZimArchive::CONTENT_PATHS`;
+  sotoki: `questions/<id>/` only, which drops user profiles, tag listings
+  and index pages: 92,847 of 165,653 front articles remain on DIY
+  StackExchange) and skips meta-refresh stub pages (mwoffliner soft
+  redirects, and the forwarding shells of JavaScript-app scrapers such as
+  freeCodeCamp, YouTube and Gutenberg, whose text is not in HTML).
 - The title index is not parsed (many writers omit it); `findEntry()`
   binary-searches the path-sorted directory pointer list instead, and
   `validate()` reports archives that break that order (`path-order`).

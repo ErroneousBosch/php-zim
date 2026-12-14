@@ -230,9 +230,58 @@ final class ZimArchive
      * articles roughly in path order, so on the DIY StackExchange archive a
      * full pass was only ~8% faster.
      *
+     * $include and $exclude are PCRE patterns (with delimiters) matched
+     * against the entry path: an article must match $include and must not
+     * match $exclude.
+     *
+     * $contentOnly drops what is not worth indexing: pages outside the
+     * scraper's content paths (sotoki: questions only, not user profiles,
+     * tag listings or about pages; see CONTENT_PATHS) and meta-refresh stub
+     * pages, which only forward elsewhere (mwoffliner soft redirects, the
+     * shells of JavaScript-app scrapers). Stubs are found by reading the
+     * page, after ordering, so $clusterOrder still pays off.
+     *
+     * All filters combine: every one given must pass.
+     *
      * @return \Generator<int, Dirent>
      */
-    public function articles(bool $frontOnly = false, bool $clusterOrder = false): \Generator
+    public function articles(
+        bool $frontOnly = false,
+        bool $clusterOrder = false,
+        ?string $include = null,
+        ?string $exclude = null,
+        bool $contentOnly = false,
+    ): \Generator {
+        foreach (['include' => $include, 'exclude' => $exclude] as $name => $pattern) {
+            if ($pattern !== null && @preg_match($pattern, '') === false) {
+                throw new \InvalidArgumentException("Invalid $name pattern: $pattern");
+            }
+        }
+        $patterns = array_filter([[$include, true], [$exclude, false]], fn (array $p): bool => $p[0] !== null);
+        if ($contentOnly) {
+            $scraper = strtolower($this->getMetadata()['Scraper'] ?? '');
+            foreach (self::CONTENT_PATHS as $prefix => $pattern) {
+                if (str_starts_with($scraper, $prefix)) {
+                    $patterns[] = [$pattern, true];
+                }
+            }
+        }
+        return $this->articleStream($frontOnly, $clusterOrder, array_values($patterns), $contentOnly);
+    }
+
+    /**
+     * Per-scraper path patterns for articles(contentOnly: true), keyed by
+     * Scraper metadata prefix.
+     */
+    public const CONTENT_PATHS = [
+        'sotoki' => '~^questions/\d+/~',
+    ];
+
+    /**
+     * @param list<array{string, bool}> $patterns [pattern, must match]
+     * @return \Generator<int, Dirent>
+     */
+    private function articleStream(bool $frontOnly, bool $clusterOrder, array $patterns, bool $skipStubs): \Generator
     {
         // the namespace's entries span [lowerBound(ns), lowerBound(next letter))
         [$first, $end] = $this->usesNewNamespaceScheme()
@@ -240,19 +289,38 @@ final class ZimArchive
             : [$this->lowerBound('A'), $this->lowerBound('B')];
         $front = $frontOnly ? $this->frontArticleMap() : null;
 
-        $articles = (function () use ($first, $end, $front): \Generator {
+        $articles = (function () use ($first, $end, $front, $patterns): \Generator {
             for ($index = $first; $index < $end; $index++) {
                 if ($front !== null && $front[$index] === "\0") {
                     continue;
                 }
                 $entry = $this->getEntry($index);
-                if (!$entry->isRedirect && $entry->clusterNum !== null
-                    && in_array($entry->mimeType, self::HTML_MIMES, true)) {
-                    yield $index => $entry;
+                if ($entry->isRedirect || $entry->clusterNum === null
+                    || !in_array($entry->mimeType, self::HTML_MIMES, true)) {
+                    continue;
                 }
+                foreach ($patterns as [$pattern, $mustMatch]) {
+                    if ((preg_match($pattern, $entry->path) === 1) !== $mustMatch) {
+                        continue 2;
+                    }
+                }
+                yield $index => $entry;
             }
         })();
-        yield from $clusterOrder ? $this->inClusterOrder($articles) : $articles;
+        foreach ($clusterOrder ? $this->inClusterOrder($articles) : $articles as $index => $entry) {
+            if ($skipStubs && $entry->clusterNum !== null && $entry->blobNum !== null
+                && self::isRefreshStub($this->getBlob($entry->clusterNum, $entry->blobNum))) {
+                continue;
+            }
+            yield $index => $entry;
+        }
+    }
+
+    /** A small page whose job is a <meta http-equiv="refresh"> forward. */
+    private static function isRefreshStub(string $html): bool
+    {
+        return strlen($html) < 4096
+            && preg_match('~<meta\b[^>]*\bhttp-equiv\s*=\s*["\']?refresh~i', $html) === 1;
     }
 
     /**

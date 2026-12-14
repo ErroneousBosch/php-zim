@@ -77,6 +77,7 @@ final class OldFormatZimArchiveTest extends TestCase
         self::assertCount(406, $articles);
         self::assertSame($articles, array_keys(iterator_to_array($zim->articles(frontOnly: true))));
         self::assertSame('A', $zim->getEntry($articles[0])->namespace);
+        self::assertCount(406, iterator_to_array($zim->articles(contentOnly: true)));
 
         $checks = array_column($zim->validate(true), null, 'check');
         foreach ($checks as $check) {

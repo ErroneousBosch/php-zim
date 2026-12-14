@@ -109,6 +109,19 @@ final class LargeZimArchiveTest extends TestCase
         );
     }
 
+    public function testContentOnlyKeepsQuestions(): void
+    {
+        $count = 0;
+        foreach (self::zim()->articles(frontOnly: true, contentOnly: true) as $entry) {
+            if (preg_match('~^questions/\d+/~', $entry->path) !== 1) {
+                self::fail("{$entry->path} is not a question");
+            }
+            $count++;
+        }
+        // of 165653 front articles: 71792 user profiles, 1011 tag pages and 3 index pages go
+        self::assertSame(92847, $count);
+    }
+
     public function testMainEntryContent(): void
     {
         $main = self::zim()->getMainEntry();

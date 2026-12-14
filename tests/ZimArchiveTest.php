@@ -164,6 +164,47 @@ final class ZimArchiveTest extends TestCase
         self::assertNull($zim->getSourceUrl($listing->index));
     }
 
+    public function testArticleFilters(): void
+    {
+        $zim = self::zim();
+        $paths = self::paths(...);
+
+        $modules = $paths($zim->articles(include: '~^Module:~'));
+        $rest = $paths($zim->articles(exclude: '~^Module:~'));
+        self::assertNotEmpty($modules);
+        self::assertSame(400, count($modules) + count($rest));
+        foreach ($modules as $path) {
+            self::assertStringStartsWith('Module:', $path);
+        }
+        self::assertSame([], $paths($zim->articles(include: '~^Module:~', exclude: '~^Module:~')));
+
+        // contentOnly drops the meta-refresh stub C/Metal, in either order
+        $content = $paths($zim->articles(contentOnly: true));
+        self::assertCount(399, $content);
+        self::assertNotContains('Metal', $content);
+        self::assertEqualsCanonicalizing($content, $paths($zim->articles(clusterOrder: true, contentOnly: true)));
+    }
+
+    /**
+     * @param iterable<int, \OpenZim\Dirent> $articles
+     * @return list<string>
+     */
+    private static function paths(iterable $articles): array
+    {
+        $paths = [];
+        foreach ($articles as $entry) {
+            $paths[] = $entry->path;
+        }
+        return $paths;
+    }
+
+    public function testArticleFilterRejectsBadPatternsUpFront(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        // throws on the call itself, before any iteration
+        self::zim()->articles(exclude: 'no delimiters');
+    }
+
     public function testHtmlContent(): void
     {
         foreach (self::zim()->entries() as $entry) {
