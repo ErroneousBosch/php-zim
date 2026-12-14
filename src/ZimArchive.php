@@ -27,6 +27,8 @@ final class ZimArchive
     public const MIME_REDIRECT = 0xFFFF;
     public const MIME_LINKTARGET = 0xFFFE;
     public const MIME_DELETED = 0xFFFD;
+    /** mainEntry/layoutEntry value meaning "none". */
+    public const NO_ENTRY = 0xFFFFFFFF;
 
     /** Initial read size for a directory entry; grown when path+title are longer. */
     private const DIRENT_CHUNK = 512;
@@ -371,31 +373,39 @@ final class ZimArchive
      * content in several namespaces (A, I, -, ...), so each goes in its own
      * <namespace>/ subdirectory to avoid collisions.
      *
+     * Redirects become small HTML pages that meta-refresh to their final
+     * target through a relative, percent-encoded URL, byte-identical to
+     * zimdump's; pass $redirects = false to skip them.
+     *
      * Entries whose path collides on the filesystem (e.g. an article file
      * blocking a parent directory) are parked under _exceptions/ with '/'
      * escaped as '%2f', like zimdump. Returns the number of files written;
      * throws when a file cannot be written.
      */
-    public function extract(string $targetDir): int
+    public function extract(string $targetDir, bool $redirects = true): int
     {
         if (!self::ensureDir($targetDir)) {
             throw new \RuntimeException("Cannot create target directory: $targetDir");
         }
         $newScheme = $this->usesNewNamespaceScheme();
         $written = 0;
+        $outputPath = static fn (Dirent $e): string => $newScheme ? $e->path : $e->namespace . '/' . $e->path;
         foreach ($this->entries() as $entry) {
-            if ($entry->clusterNum === null || $entry->isSpecial()) {
-                continue;
-            }
             if ($newScheme && $entry->namespace !== 'C') {
                 continue;
             }
-            $path = $newScheme ? $entry->path : $entry->namespace . '/' . $entry->path;
+            $isPage = $entry->isRedirect && $redirects;
+            if (!$isPage && ($entry->clusterNum === null || $entry->isSpecial())) {
+                continue;
+            }
+            $path = $outputPath($entry);
             $relative = self::safeRelativePath($path);
             if ($relative === null) {
                 continue;
             }
-            $content = $this->getContent($entry->index, false);
+            $content = $isPage
+                ? self::redirectPage(self::relativeUrl($path, $outputPath($this->followRedirects($entry))))
+                : $this->getContent($entry->index, false);
             $dest = $targetDir . DIRECTORY_SEPARATOR . $relative;
             if (!self::ensureDir(dirname($dest)) || is_dir($dest)) {
                 $excDir = $targetDir . DIRECTORY_SEPARATOR . '_exceptions';
@@ -410,6 +420,34 @@ final class ZimArchive
             $written++;
         }
         return $written;
+    }
+
+    /** zimdump's redirect page, byte for byte. */
+    private static function redirectPage(string $url): string
+    {
+        return '<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8" />'
+            . '<meta http-equiv="refresh" content="0;url=' . $url . '" /></head><body></body></html>';
+    }
+
+    /**
+     * URL of path $to relative to the directory of path $from, each segment
+     * percent-encoded like zimdump: everything except A-Z a-z 0-9 - _ . ! ~ * ' ( )
+     * (encodeURIComponent's set).
+     */
+    private static function relativeUrl(string $from, string $to): string
+    {
+        $fromDirs = explode('/', $from);
+        array_pop($fromDirs);
+        $toParts = explode('/', $to);
+        $common = 0;
+        while ($common < count($fromDirs) && $common < count($toParts) - 1 && $fromDirs[$common] === $toParts[$common]) {
+            $common++;
+        }
+        $segments = array_fill(0, count($fromDirs) - $common, '..');
+        foreach (array_slice($toParts, $common) as $part) {
+            $segments[] = strtr(rawurlencode($part), ['%21' => '!', '%2A' => '*', '%27' => "'", '%28' => '(', '%29' => ')']);
+        }
+        return implode('/', $segments);
     }
 
     /** Format 6.1+ puts all content in namespace C (libzim 7 and later). */
@@ -522,7 +560,11 @@ final class ZimArchive
             : "$unsorted entries out of namespace/path order; findEntry() may miss them");
 
         $add('mime-types', $this->mimeTypes !== [], sprintf('%d MIME types', count($this->mimeTypes)), 'warning');
-        $add('main-entry', $h['mainEntry'] < $this->entryCount, sprintf('mainEntry = %d', $h['mainEntry']));
+        if ($h['mainEntry'] === self::NO_ENTRY) {
+            $add('main-entry', true, 'No main entry (optional)');
+        } else {
+            $add('main-entry', $h['mainEntry'] < $this->entryCount, sprintf('mainEntry = %d', $h['mainEntry']));
+        }
 
         if ($deep) {
             $bad = 0;

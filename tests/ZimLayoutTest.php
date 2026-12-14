@@ -13,16 +13,21 @@ use Symfony\Component\Process\Process;
 /** Synthetic archives (see ZimFixture): non-libzim layout and every spec codec id. */
 final class ZimLayoutTest extends TestCase
 {
+    private const REDIRECTS = __DIR__ . '/fixtures/redirects.zim';
+
     private string $file = '';
-    private string $dir = '';
+    /** @var string[] */
+    private array $dirs = [];
 
     protected function tearDown(): void
     {
         if ($this->file !== '' && is_file($this->file)) {
             unlink($this->file);
         }
-        if ($this->dir !== '' && is_dir($this->dir)) {
-            self::rrmdir($this->dir);
+        foreach ($this->dirs as $dir) {
+            if (is_dir($dir)) {
+                self::rrmdir($dir);
+            }
         }
     }
 
@@ -109,6 +114,79 @@ final class ZimLayoutTest extends TestCase
         $zim->getContent(3, false);
     }
 
+    /**
+     * Reference values from zimdump 3.2.0 on tests/fixtures/redirects.zim
+     * and its ALLCHARS variant (see make-redirects-zim.php).
+     *
+     * @return array<string, array{string, string, string}>
+     */
+    public static function redirectUrls(): array
+    {
+        return [
+            'same directory' => ['a/b/r7', 'a/b/target.html', 'target.html'],
+            'sibling directory' => ['a/c/r1', 'a/b/target.html', '../b/target.html'],
+            'up one level' => ['a/r3', 'top', '../top'],
+            'up two levels' => ['deep/er/r6', 'dir/index', '../../dir/index'],
+            'down from root' => ['r2', 'a/b/target.html', 'a/b/target.html'],
+            'utf-8 and reserved' => ['r4', 'x y%&é.html', 'x%20y%25%26%C3%A9.html'],
+            'colon' => ['r', 'Module:Tree_chart', 'Module%3ATree_chart'],
+            'kept punctuation' => ['r', "a!~*'()-_.b", "a!~*'()-_.b"],
+            'escaped punctuation' => ['r', '"#$+,;<=>?@[\\]^`{|}', '%22%23%24%2B%2C%3B%3C%3D%3E%3F%40%5B%5C%5D%5E%60%7B%7C%7D'],
+        ];
+    }
+
+    #[DataProvider('redirectUrls')]
+    public function testRedirectUrlMatchesZimdump(string $from, string $to, string $url): void
+    {
+        $method = new \ReflectionMethod(ZimArchive::class, 'relativeUrl');
+        self::assertSame($url, $method->invoke(null, $from, $to));
+    }
+
+    public function testExtractWritesRedirectPagesLikeZimdump(): void
+    {
+        $zim = ZimArchive::open(self::REDIRECTS);
+        $dir = $this->tempDir();
+        // 4 content entries + 8 redirect pages; X/ listing stays out
+        self::assertSame(12, $zim->extract($dir));
+        self::assertSame(
+            '<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8" />'
+            . '<meta http-equiv="refresh" content="0;url=../b/target.html" /></head><body></body></html>',
+            file_get_contents("$dir/a/c/r1"),
+        );
+        // chains point at the final target
+        self::assertStringContainsString('url=a/b/target.html"', (string) file_get_contents("$dir/r5"));
+
+        $plain = $this->tempDir();
+        self::assertSame(4, $zim->extract($plain, redirects: false));
+        self::assertFileDoesNotExist("$plain/r2");
+    }
+
+    /** Byte-for-byte comparison with the real tool, when installed. */
+    public function testExtractMatchesZimdumpOutput(): void
+    {
+        if (!ZimTools::available('zimdump')) {
+            self::markTestSkipped('zimdump not installed');
+        }
+        foreach ([self::REDIRECTS, __DIR__ . '/../openZIM_wikiciv_en_all_maxi.zim'] as $archive) {
+            if (!is_file($archive)) {
+                continue;
+            }
+            $ours = $this->tempDir();
+            ZimArchive::open($archive)->extract($ours);
+            $theirs = $this->tempDir();
+            (new Process(['zimdump', 'dump', '--dir=' . $theirs, $archive]))->mustRun();
+            self::assertSame(self::tree($theirs), self::tree($ours), basename($archive));
+        }
+    }
+
+    public function testMissingMainEntryIsNotAnError(): void
+    {
+        // 0xFFFFFFFF means "no main page" in the spec
+        $checks = array_column(ZimArchive::open(self::REDIRECTS)->validate(), null, 'check');
+        self::assertTrue($checks['main-entry']['ok'], $checks['main-entry']['message']);
+        self::assertNull(ZimArchive::open(self::REDIRECTS)->getMainEntry());
+    }
+
     public function testChecksumCoversOnlyBytesBeforeChecksumPos(): void
     {
         $this->build(1, static fn (string $d): string => $d);
@@ -122,8 +200,9 @@ final class ZimLayoutTest extends TestCase
     {
         $zim = $this->build(1, static fn (string $d): string => $d);
         $dir = $this->tempDir();
-        // 3 content entries; the redirect C/d carries no blob
-        self::assertSame(3, $zim->extract($dir));
+        // 3 content entries + the redirect page for C/d
+        self::assertSame(4, $zim->extract($dir));
+        self::assertStringContainsString('url=a.html"', (string) file_get_contents("$dir/d"));
         self::assertStringEqualsFile("$dir/a.html", '<html><body>alpha</body></html>');
         self::assertStringEqualsFile("$dir/c.html", '<p>charlie</p>');
         self::assertDirectoryDoesNotExist("$dir/C");
@@ -134,8 +213,9 @@ final class ZimLayoutTest extends TestCase
         $this->file = (string) tempnam(sys_get_temp_dir(), 'zimfixture');
         ZimFixture::build($this->file, 1, static fn (string $d): string => $d, minor: 0);
         $dir = $this->tempDir();
-        self::assertSame(3, ZimArchive::open($this->file)->extract($dir));
+        self::assertSame(4, ZimArchive::open($this->file)->extract($dir));
         self::assertStringEqualsFile("$dir/C/a.html", '<html><body>alpha</body></html>');
+        self::assertStringContainsString('url=a.html"', (string) file_get_contents("$dir/C/d"));
         self::assertFileDoesNotExist("$dir/a.html");
     }
 
@@ -167,9 +247,23 @@ final class ZimLayoutTest extends TestCase
     /** Fresh directory removed in tearDown(). */
     private function tempDir(): string
     {
-        $this->dir = sys_get_temp_dir() . '/zimextract-' . bin2hex(random_bytes(6));
-        mkdir($this->dir);
-        return $this->dir;
+        $dir = sys_get_temp_dir() . '/zimextract-' . bin2hex(random_bytes(6));
+        mkdir($dir);
+        return $this->dirs[] = $dir;
+    }
+
+    /** @return array<string, string> relative path => md5 of every file under $dir */
+    private static function tree(string $dir): array
+    {
+        $files = [];
+        $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS));
+        foreach ($iterator as $file) {
+            if ($file instanceof \SplFileInfo && $file->isFile()) {
+                $files[substr($file->getPathname(), strlen($dir) + 1)] = (string) md5_file($file->getPathname());
+            }
+        }
+        ksort($files);
+        return $files;
     }
 
     private static function rrmdir(string $dir): void

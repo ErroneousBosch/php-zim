@@ -192,9 +192,10 @@ final class ZimArchiveTest extends TestCase
 
     public function testExtract(): void
     {
-        // like zimdump: only the C namespace (774 entries - 41 redirects);
-        // M/ metadata and X/ indexes stay out of the tree
-        self::assertSame(733, self::zim()->extract(self::EXTRACT_DIR));
+        // like zimdump: only the C namespace (733 contents + 41 redirect
+        // pages); M/ metadata and X/ indexes stay out of the tree
+        self::assertSame(774, self::zim()->extract(self::EXTRACT_DIR));
+        self::assertStringContainsString('url=Bow_and_arrow"', (string) file_get_contents(self::EXTRACT_DIR . '/Arrow'));
         self::assertFileDoesNotExist(self::EXTRACT_DIR . '/Counter');
         self::assertFileDoesNotExist(self::EXTRACT_DIR . '/fulltext/xapian');
         self::assertFileExists(self::EXTRACT_DIR . '/Module:Tree_chart');

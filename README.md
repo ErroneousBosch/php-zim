@@ -31,7 +31,8 @@ foreach ($zim->entries() as $entry) {
 
 $html = $zim->getContent($index);  // resolves redirects
 $md = $zim->getMarkdown($index);   // same content converted to Markdown
-$zim->extract('./out');           // extract all blobs to a directory
+$zim->extract('./out');           // zimdump-identical dump, redirects as HTML pages
+$zim->extract('./out', redirects: false);  // content only
 
 $refs = $zim->getReferences($index);             // images/CSS/scripts/media it references
 $imgs = $zim->getReferences($index, ['image']);  // filter by type or extension ('.png' works too)
@@ -65,6 +66,12 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   directory (as written first, then percent-decoded once), and reports
   external URLs with `index => null`. Navigation `<a href>` links are
   excluded.
+- `extract()` mirrors `zimdump dump`: format 6.1+ archives write only the
+  `C` namespace at the top level (older ones use `<namespace>/`
+  directories), and each redirect becomes zimdump's meta-refresh page with a
+  relative, percent-encoded URL to its final target. Output is byte-identical
+  to zim-tools 3.2.0 on the sample and on `tests/fixtures/redirects.zim`
+  (regenerate with `tests/fixtures/make-redirects-zim.php`).
 - Compression ids follow the ZIM spec: 0 and 1=none, 2=zlib, 3=bzip2,
   4=lzma (xz), 5=zstd. Clusters whose payload does not match their codec id are retried as raw
   (some writers emit raw data under a non-zero id).
