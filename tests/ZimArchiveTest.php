@@ -183,22 +183,40 @@ final class ZimArchiveTest extends TestCase
         if (!ZimTools::available('zimcheck')) {
             return;
         }
-        $byCheck = [];
-        foreach ($checks as $c) {
-            $byCheck[$c['check']][] = $c;
+        // zimcheck's verdicts on the sample differ by version (see README,
+        // "zim-tools versions"): libzim up to at least 9.2.3 rejects the
+        // missing header title index and zimcheck < 3.8 reports a false
+        // url_internal for Lua text in a <pre>. What validate() guarantees is
+        // a faithful merge of zimcheck's two runs, whatever they say.
+        $expected = [];
+        foreach (['integrity' => ZimTools::ZIMCHECK_INTEGRITY, 'content' => ZimTools::ZIMCHECK_CONTENT] as $run => $flags) {
+            $report = ZimTools::zimcheck(self::ZIM, $flags);
+            foreach ($report->findings as $finding) {
+                $expected[] = ['zimcheck.' . $finding['check'], false, $finding['level']];
+            }
+            if ($report->findings === []) {
+                $expected[] = ["zimcheck.$run", $report->passed, null];
+            }
         }
-        // Same result on every zim-tools version: integrity and content run
-        // separately, so content findings survive libzim's verdict. libzim
-        // rejects the sample's missing header title index, which current
-        // writers (mwoffliner here) omit: reported, but only as a warning.
-        $integrity = $byCheck['zimcheck.integrity'][0] ?? null;
-        self::assertNotNull($integrity, 'zimcheck integrity verdict must be reported; got ' . json_encode(array_keys($byCheck)));
-        self::assertFalse($integrity['ok']);
-        self::assertSame('warning', $integrity['level']);
-        self::assertStringContainsString('title index', $integrity['message']);
+        $merged = [];
+        $integrity = null;
+        foreach ($checks as $c) {
+            if (str_starts_with($c['check'], 'zimcheck')) {
+                $merged[] = [$c['check'], $c['ok'], str_starts_with($c['check'], 'zimcheck.') && !in_array($c['check'], ['zimcheck.integrity', 'zimcheck.content'], true) ? $c['level'] : null];
+                if ($c['check'] === 'zimcheck.integrity') {
+                    $integrity = $c;
+                }
+            }
+        }
+        self::assertSame($expected, $merged, 'validate(true) must merge exactly what zimcheck ' . ZimTools::version('zimcheck') . ' reports');
+        self::assertNotNull($integrity, 'the integrity verdict is always reported');
         self::assertStringContainsString('zimcheck ' . ZimTools::version('zimcheck'), $integrity['message']);
-        // the sample really is missing the link target Template:Clade/styles.css
-        self::assertArrayHasKey('zimcheck.url_internal', $byCheck, 'zimcheck content findings must be merged; got ' . json_encode(array_keys($byCheck)));
+        if (!$integrity['ok']) {
+            // the sample's only integrity issue is the missing header title
+            // index, which current writers omit: a warning, not an error
+            self::assertSame('warning', $integrity['level']);
+            self::assertStringContainsString('title index', $integrity['message']);
+        }
     }
 
     public function testExtract(): void

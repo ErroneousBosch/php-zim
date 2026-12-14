@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Runs a zim-tools binary from a Docker image as if it were installed
+# locally. Symlink it under a tool's name (zimcheck, zimdump, ...) and put
+# this directory first on PATH:
+#
+#   PATH="$PWD/bin/zim-tools-docker:$PATH" composer test
+#
+# ZIM_TOOLS_IMAGE selects the image (default ghcr.io/openzim/zim-tools:3.8.0).
+# The working directory and the directory of every absolute path argument
+# (including --dir=...) are mounted at the same path; tools run as the
+# calling user so files they create belong to you.
+set -euo pipefail
+
+image="${ZIM_TOOLS_IMAGE:-ghcr.io/openzim/zim-tools:3.8.0}"
+tool="$(basename "$0")"
+if [ "$tool" = zim-tools-docker ]; then
+    tool="${1:?usage: zim-tools-docker TOOL [ARGS...]}"
+    shift
+fi
+
+declare -A seen=()
+mounts=()
+mount_dir() {
+    local dir="$1"
+    while [ ! -d "$dir" ] && [ "$dir" != / ]; do dir="$(dirname "$dir")"; done
+    # canonical form: "a/tests/.." and "a" must not become two mounts
+    dir="$(cd "$dir" && pwd -P)"
+    if [ -z "${seen[$dir]:-}" ]; then
+        seen[$dir]=1
+        mounts+=(-v "$dir:$dir")
+    fi
+}
+mount_dir "$PWD"
+for arg in "$@"; do
+    path="${arg#--dir=}"
+    case "$path" in
+        /*) [ -d "$path" ] && mount_dir "$path" || mount_dir "$(dirname "$path")" ;;
+    esac
+done
+
+exec docker run --rm -i -u "$(id -u):$(id -g)" -w "$PWD" "${mounts[@]}" "$image" "$tool" "$@"

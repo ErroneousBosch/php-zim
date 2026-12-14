@@ -671,8 +671,8 @@ final class ZimArchive
                 // libzim's TITLE_INDEX check rejects archives without a header
                 // title index; current writers (mwoffliner, sotoki) omit it and
                 // ship X/listing/titleOrdered/v1 instead, so this is not damage
-                $message .= ' (libzim rejects archives without a header title index, which current writers omit;'
-                    . ' readers use X/listing/titleOrdered/v1)';
+                $message .= ' (this libzim rejects archives without a header title index, which current writers omit;'
+                    . ' readers use X/listing/titleOrdered/v1, and libzim 9.8.2 accepts them)';
                 $level = 'warning';
             }
             $add("zimcheck.$run", false, $message, $level);

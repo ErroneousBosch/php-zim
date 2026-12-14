@@ -111,11 +111,32 @@ behaviour differs by version, so the library adapts:
   unchanged from 3.2.0 to 3.8.0, but 3.8.0 streams logs and may add `quick`).
 - `ZimTools::version()` / `libzimVersion()` read `--version` output.
 
-| zim-tools (libzim) | zimcheck merge | zimdump byte-identical |
-|--------------------|----------------|------------------------|
-| 3.2.0 (8.2.1)      | verified locally | verified locally |
-| 3.5.0 (9.2.3)      | verified in CI (Ubuntu) | verified in CI (Ubuntu) |
-| 3.8.0              | JSON shape checked against source | not tested (no zimdump changes since 3.4.1 affect `dump`) |
+| zim-tools (libzim) | zimcheck merge | zimdump byte-identical | where |
+|--------------------|----------------|------------------------|-------|
+| 3.2.0 (8.2.1)      | verified | verified | local install |
+| 3.5.0 (9.2.3)      | verified | verified | CI (Ubuntu package); local via Docker |
+| 3.8.0 (9.8.2)      | verified | verified | local via Docker; CI matrix (Docker) |
+
+zimcheck's *verdicts* differ by version even though the library merges them
+the same way. On the bundled sample: libzim 8.2.1 and 9.2.3 fail the
+integrity test (missing header title index), 9.8.2 passes it; zimcheck 3.2.0
+and 3.5.0 report a false `url_internal` for `Template:Clade/styles.css`, which
+is Lua source text inside a `<pre>` in `Module:Clade`, while 3.8.0 does not.
+
+### Testing against other zim-tools versions
+
+`bin/zim-tools-docker/` runs `zimcheck`/`zimdump` from the official image as
+if installed, so the suite can target any published version without
+installing it:
+
+```bash
+PATH="$PWD/bin/zim-tools-docker:$PATH" composer test          # 3.8.0 (default)
+ZIM_TOOLS_IMAGE=ghcr.io/openzim/zim-tools:3.5.0 \
+  PATH="$PWD/bin/zim-tools-docker:$PATH" composer test
+```
+
+It mounts the working directory and the directories of absolute path
+arguments at the same paths and runs as the calling user.
 
 ## Demo page (ddev)
 

@@ -15,12 +15,17 @@ concurrency:
 
 jobs:
   tests:
-    name: PHPUnit (PHP ${{ matrix.php }})
+    name: PHPUnit (PHP ${{ matrix.php }}, zim-tools ${{ matrix.zim-tools }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         php: ['8.4', '8.5']
+        zim-tools: ['ubuntu']
+        include:
+          # newest zim-tools through the Docker wrapper (bin/zim-tools-docker)
+          - php: '8.5'
+            zim-tools: '3.8.0'
     steps:
       - uses: actions/checkout@v7
 
@@ -35,7 +40,15 @@ jobs:
       - name: Install CLI tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q zstd xz-utils bzip2 python3 zim-tools
+          sudo apt-get install -y -q zstd xz-utils bzip2 python3
+          if [ "${{ matrix.zim-tools }}" = ubuntu ]; then
+            sudo apt-get install -y -q zim-tools
+          else
+            docker pull -q "ghcr.io/openzim/zim-tools:${{ matrix.zim-tools }}"
+            echo "ZIM_TOOLS_IMAGE=ghcr.io/openzim/zim-tools:${{ matrix.zim-tools }}" >> "$GITHUB_ENV"
+            echo "$GITHUB_WORKSPACE/bin/zim-tools-docker" >> "$GITHUB_PATH"
+            export ZIM_TOOLS_IMAGE="ghcr.io/openzim/zim-tools:${{ matrix.zim-tools }}" PATH="$GITHUB_WORKSPACE/bin/zim-tools-docker:$PATH"
+          fi
           # versions as notices: annotations are public, job logs are not
           echo "::notice title=zim-tools::$(zimdump --version 2>&1 | tr -s '\n' ' ')"
           echo "::notice title=zimcheck::$(zimcheck --version 2>&1 | tr -s '\n' ' ')"
