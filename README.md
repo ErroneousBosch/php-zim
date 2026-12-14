@@ -114,7 +114,7 @@ behaviour differs by version, so the library adapts:
 | zim-tools (libzim) | zimcheck merge | zimdump byte-identical |
 |--------------------|----------------|------------------------|
 | 3.2.0 (8.2.1)      | verified locally | verified locally |
-| 3.5.0 (9.2.3)      | tested in CI (Ubuntu) | verified in CI (Ubuntu) |
+| 3.5.0 (9.2.3)      | verified in CI (Ubuntu) | verified in CI (Ubuntu) |
 | 3.8.0              | JSON shape checked against source | not tested (no zimdump changes since 3.4.1 affect `dump`) |
 
 ## Demo page (ddev)
