@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace OpenZim;
 
+use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
 /**
@@ -19,8 +20,7 @@ final class ZimTools
 
     public static function available(string $tool): bool
     {
-        return self::$available[$tool]
-            ??= shell_exec('command -v ' . escapeshellarg($tool) . ' 2>/dev/null') !== null;
+        return self::$available[$tool] ??= (new ExecutableFinder())->find($tool) !== null;
     }
 
     /**

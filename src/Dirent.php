@@ -5,21 +5,21 @@ declare(strict_types=1);
 namespace OpenZim;
 
 /** One directory entry of a ZIM archive. */
-final class Dirent
+final readonly class Dirent
 {
     public function __construct(
-        public readonly int $index,
-        public readonly string $namespace,
-        public readonly string $path,
-        public readonly string $title,
-        public readonly string $mimeType,
-        public readonly int $mimetypeId,
-        public readonly bool $isRedirect,
-        public readonly ?int $redirectIndex,
-        public readonly ?int $clusterNum,
-        public readonly ?int $blobNum,
-        public readonly int $revision,
-        public readonly string $parameters,
+        public int $index,
+        public string $namespace,
+        public string $path,
+        public string $title,
+        public string $mimeType,
+        public int $mimetypeId,
+        public bool $isRedirect,
+        public ?int $redirectIndex,
+        public ?int $clusterNum,
+        public ?int $blobNum,
+        public int $revision,
+        public string $parameters,
     ) {
     }
 

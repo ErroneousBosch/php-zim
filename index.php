@@ -17,18 +17,29 @@ if ($path === false || !str_starts_with($path, $root . DIRECTORY_SEPARATOR) || !
 
 $zim = ZimArchive::open($path);
 $header = $zim->getHeader();
-$checks = $zim->validate(true);
+// validation reads the whole file (MD5) and, when deep, decompresses every
+// cluster and runs zimcheck: opt-in via ?validate=quick|deep
+$validate = (string) ($_GET['validate'] ?? '');
+$checks = match ($validate) {
+    'quick' => $zim->validate(false),
+    'deep' => $zim->validate(true),
+    default => null,
+};
 
 $q = trim((string) ($_GET['q'] ?? ''));
-$matches = [];
+// stream the entries: keep only the rows shown, count the rest
+$matchCount = 0;
+$shown = [];
 $mimes = [];
 foreach ($zim->entries() as $entry) {
     $mimes[$entry->mimeType] = true;
     if ($q === '' || str_contains($entry->path, $q) || str_contains($entry->title, $q)) {
-        $matches[] = $entry;
+        $matchCount++;
+        if (count($shown) < 50) {
+            $shown[] = $entry;
+        }
     }
 }
-$shown = array_slice($matches, 0, 50);
 
 $detail = $content = null;
 $detailError = null;
@@ -93,15 +104,18 @@ with pure PHP<?= $zimcheck ? ' plus the zimcheck CLI for validation' : '' ?>.</p
 
 <h2>Archive overview</h2>
 <table>
-<tr><th>Format version</th><td><?= (int) $header['major'] ?>.<?= (int) $header['minor'] ?></td></tr>
+<tr><th>Format version</th><td><?= $header['major'] ?>.<?= $header['minor'] ?></td></tr>
 <tr><th>UUID</th><td><code><?= $e($zim->getUuid()) ?></code></td></tr>
 <tr><th>Entries</th><td><?= number_format($zim->getEntryCount()) ?></td></tr>
-<tr><th>Clusters</th><td><?= (int) $header['clusterCount'] ?></td></tr>
+<tr><th>Clusters</th><td><?= $header['clusterCount'] ?></td></tr>
 <tr><th>MIME types</th><td><?= count($mimes) ?> distinct in use</td></tr>
 <tr><th>Title index</th><td><?= $header['titleIdxPos'] === -1 ? 'absent' : 'present' ?></td></tr>
 </table>
 
-<h2>Validation (deep)</h2>
+<h2>Validation<?= $checks === null ? '' : ' (' . $e($validate) . ')' ?></h2>
+<p><a href="<?= $e($url(['validate' => 'quick'])) ?>">Run quick validation</a> (header, pointers, entries, MD5)
+· <a href="<?= $e($url(['validate' => 'deep'])) ?>">Run deep validation</a> (also decompresses every cluster<?= $zimcheck ? ' and runs zimcheck' : '' ?>; slow on large archives)</p>
+<?php if ($checks !== null): ?>
 <p><?= count($checks) ?> checks; <?= count(array_filter($checks, static fn (array $c): bool => !$c['ok'] && $c['level'] === 'error')) ?> errors.</p>
 <table>
 <tr><th>Check</th><th>Level</th><th>Result</th><th>Message</th></tr>
@@ -114,13 +128,14 @@ with pure PHP<?= $zimcheck ? ' plus the zimcheck CLI for validation' : '' ?>.</p
 </tr>
 <?php endforeach; ?>
 </table>
+<?php endif; ?>
 
 <h2>Entries</h2>
 <form><input type="hidden" name="file" value="<?= $e($fileParam) ?>">
 <input name="q" value="<?= $e($q) ?>" placeholder="filter path or title">
 <button>Filter</button>
 </form>
-<p><?= number_format(count($matches)) ?> matching entries<?= count($matches) > count($shown) ? ', showing first ' . count($shown) : '' ?>.</p>
+<p><?= number_format($matchCount) ?> matching entries<?= $matchCount > count($shown) ? ', showing first ' . count($shown) : '' ?>.</p>
 <table>
 <tr><th>#</th><th>NS</th><th>MIME</th><th>Path</th><th>Title</th><th>Kind</th></tr>
 <?php foreach ($shown as $entry): ?>

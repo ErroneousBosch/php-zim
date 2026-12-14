@@ -14,11 +14,15 @@ use Symfony\Component\Process\Process;
 final class ZimLayoutTest extends TestCase
 {
     private string $file = '';
+    private string $dir = '';
 
     protected function tearDown(): void
     {
         if ($this->file !== '' && is_file($this->file)) {
             unlink($this->file);
+        }
+        if ($this->dir !== '' && is_dir($this->dir)) {
+            self::rrmdir($this->dir);
         }
     }
 
@@ -81,12 +85,102 @@ final class ZimLayoutTest extends TestCase
         }
     }
 
+    public function testClusterCacheBudgets(): void
+    {
+        $this->build(2, static fn (string $d): string => (string) gzcompress($d));
+        // 0 disables caching, 1 byte evicts on every switch, default keeps both
+        foreach ([0, 1, ZimArchive::DEFAULT_CLUSTER_CACHE_BYTES] as $budget) {
+            $zim = ZimArchive::open($this->file, $budget);
+            for ($round = 0; $round < 3; $round++) {
+                foreach (ZimFixture::BLOBS as [$cluster, $blob, $content]) {
+                    self::assertSame($content, $zim->getBlob($cluster, $blob), "budget $budget");
+                }
+            }
+        }
+        $this->expectException(\InvalidArgumentException::class);
+        ZimArchive::open($this->file, -1);
+    }
+
+    public function testUnresolvedRedirectHasNoContent(): void
+    {
+        $zim = $this->build(1, static fn (string $d): string => $d);
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('is a redirect');
+        $zim->getContent(3, false);
+    }
+
+    public function testChecksumCoversOnlyBytesBeforeChecksumPos(): void
+    {
+        $this->build(1, static fn (string $d): string => $d);
+        // bytes after the stored MD5 are not part of the checksummed range
+        file_put_contents($this->file, 'trailing junk', FILE_APPEND);
+        $checks = array_column(ZimArchive::open($this->file)->validate(), null, 'check');
+        self::assertTrue($checks['checksum']['ok'], $checks['checksum']['message']);
+    }
+
+    public function testExtractNewNamespaceSchemeWritesContentAtRoot(): void
+    {
+        $zim = $this->build(1, static fn (string $d): string => $d);
+        $dir = $this->tempDir();
+        // 3 content entries; the redirect C/d carries no blob
+        self::assertSame(3, $zim->extract($dir));
+        self::assertStringEqualsFile("$dir/a.html", '<html><body>alpha</body></html>');
+        self::assertStringEqualsFile("$dir/c.html", '<p>charlie</p>');
+        self::assertDirectoryDoesNotExist("$dir/C");
+    }
+
+    public function testExtractOldNamespaceSchemeUsesNamespaceDirectories(): void
+    {
+        $this->file = (string) tempnam(sys_get_temp_dir(), 'zimfixture');
+        ZimFixture::build($this->file, 1, static fn (string $d): string => $d, minor: 0);
+        $dir = $this->tempDir();
+        self::assertSame(3, ZimArchive::open($this->file)->extract($dir));
+        self::assertStringEqualsFile("$dir/C/a.html", '<html><body>alpha</body></html>');
+        self::assertFileDoesNotExist("$dir/a.html");
+    }
+
+    public function testExtractThrowsWhenAFileCannotBeWritten(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            self::markTestSkipped('root ignores directory permissions');
+        }
+        $zim = $this->build(1, static fn (string $d): string => $d);
+        $dir = $this->tempDir();
+        chmod($dir, 0o555);
+        try {
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage('Cannot write');
+            $zim->extract($dir);
+        } finally {
+            chmod($dir, 0o755);
+        }
+    }
+
     /** @param callable(string): string $compress */
     private function build(int $codec, callable $compress): ZimArchive
     {
         $this->file = (string) tempnam(sys_get_temp_dir(), 'zimfixture');
         ZimFixture::build($this->file, $codec, $compress);
         return ZimArchive::open($this->file);
+    }
+
+    /** Fresh directory removed in tearDown(). */
+    private function tempDir(): string
+    {
+        $this->dir = sys_get_temp_dir() . '/zimextract-' . bin2hex(random_bytes(6));
+        mkdir($this->dir);
+        return $this->dir;
+    }
+
+    private static function rrmdir(string $dir): void
+    {
+        foreach (scandir($dir) ?: [] as $item) {
+            if ($item !== '.' && $item !== '..') {
+                $path = "$dir/$item";
+                is_dir($path) ? self::rrmdir($path) : unlink($path);
+            }
+        }
+        rmdir($dir);
     }
 
     private static function cliCompress(string $tool, string $data): string

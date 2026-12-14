@@ -15,6 +15,12 @@ use League\HTMLToMarkdown\HtmlConverter;
  *
  * Format: https://openzim.org/wiki/OpenZIM_file_format, cross-checked
  * against libzim and a real Kiwix archive. All integers little-endian.
+ *
+ * @phpstan-type Header array{
+ *     major: int, minor: int, uuid: string, articleCount: int, clusterCount: int,
+ *     dirPtrPos: int, titleIdxPos: int, clusterPtrPos: int, mimeListPos: int,
+ *     mainEntry: int, layoutEntry: int, checksumPos: int
+ * }
  */
 final class ZimArchive
 {
@@ -24,32 +30,43 @@ final class ZimArchive
 
     /** Initial read size for a directory entry; grown when path+title are longer. */
     private const DIRENT_CHUNK = 512;
+    /** Directory pointers per on-demand page (8 KiB). */
+    private const POINTER_PAGE = 1024;
 
     /** @var resource */
     private $handle;
     private int $size;
 
-    /**
-     * @var array{
-     *     major: int, minor: int, uuid: string, articleCount: int, clusterCount: int,
-     *     dirPtrPos: int, titleIdxPos: int, clusterPtrPos: int, mimeListPos: int,
-     *     mainEntry: int, layoutEntry: int, checksumPos: int
-     * }
-     */
+    /** @var Header */
     private array $header;
+    private ?HtmlConverter $htmlConverter = null;
     /** @var string[] */
     private array $mimeTypes = [];
-    /** @var int[] byte offsets of directory entries */
-    private array $dirPointers = [];
+    /** Readable directory pointers (articleCount, capped by the file size). */
+    private int $entryCount;
+    /** @var int[] one page of directory pointers, read on demand; see dirPointer() */
+    private array $dirPointerPage = [];
+    private int $dirPointerPageNo = -1;
     /** @var int[] byte offsets of clusters */
     private array $clusterPointers = [];
-    /** @var array<int, array{0: bool, 1: string}> clusterNum => [extendedOffsets, raw] */
+    /**
+     * Most recently used decompressed clusters, oldest first (LRU).
+     *
+     * @var array<int, array{0: bool, 1: string}> clusterNum => [extendedOffsets, raw]
+     */
     private array $clusterCache = [];
+    /** Decompressed bytes currently held in $clusterCache. */
+    private int $clusterCacheUsed = 0;
     /** @var int[]|null sorted offsets where some file section starts; see sectionEndAfter() */
     private ?array $sectionStarts = null;
 
-    private function __construct(private readonly string $path)
-    {
+    /** Default memory budget for decompressed clusters (bytes). */
+    public const DEFAULT_CLUSTER_CACHE_BYTES = 64 * 1024 * 1024;
+
+    private function __construct(
+        private readonly string $path,
+        private readonly int $clusterCacheBytes,
+    ) {
         $handle = @fopen($path, 'rb');
         if ($handle === false) {
             throw new \RuntimeException("Cannot open ZIM file: $path");
@@ -58,13 +75,23 @@ final class ZimArchive
         $this->size = (int) filesize($path);
         $this->parseHeader();
         $this->mimeTypes = $this->parseMimeTypes();
-        $this->dirPointers = $this->parsePointerList($this->header['dirPtrPos'], $this->header['articleCount']);
+        $this->entryCount = $this->readablePointers($this->header['dirPtrPos'], $this->header['articleCount']);
         $this->clusterPointers = $this->parsePointerList($this->header['clusterPtrPos'], $this->header['clusterCount']);
     }
 
-    public static function open(string $path): self
+    /**
+     * @param int $clusterCacheBytes memory budget for decompressed clusters
+     *                               (LRU). The most recent cluster is always
+     *                               kept, even when larger than the budget, so
+     *                               peak use is budget + largest cluster.
+     *                               0 disables caching.
+     */
+    public static function open(string $path, int $clusterCacheBytes = self::DEFAULT_CLUSTER_CACHE_BYTES): self
     {
-        return new self($path);
+        if ($clusterCacheBytes < 0) {
+            throw new \InvalidArgumentException('clusterCacheBytes must be >= 0');
+        }
+        return new self($path, $clusterCacheBytes);
     }
 
     public function __destruct()
@@ -76,7 +103,11 @@ final class ZimArchive
 
     // ------------------------------------------------------------------ info
 
-    /** @return array<string, mixed> */
+    /**
+     * Raw header fields; offsets are -1 when unset (e.g. titleIdxPos).
+     *
+     * @return Header
+     */
     public function getHeader(): array
     {
         return $this->header;
@@ -90,29 +121,43 @@ final class ZimArchive
     /** Number of directory entries (articleCount from the header). */
     public function getEntryCount(): int
     {
-        return count($this->dirPointers);
+        return $this->entryCount;
     }
 
     public function getMainEntry(): ?Dirent
     {
         $index = $this->header['mainEntry'];
-        return isset($this->dirPointers[$index]) ? $this->getEntry($index) : null;
+        return $index < $this->entryCount ? $this->getEntry($index) : null;
     }
 
     /** @return \Generator<int, Dirent> */
     public function entries(): \Generator
     {
-        foreach (array_keys($this->dirPointers) as $index) {
+        for ($index = 0; $index < $this->entryCount; $index++) {
             yield $this->getEntry($index);
         }
     }
 
-    // shortcut: linear scan; a title index would make lookup O(1), but we do not parse one.
+    /**
+     * Binary search over the directory pointer list, which the format keeps
+     * sorted by namespace then path (bytewise). O(log n) dirent reads.
+     */
     public function findEntry(string $path, string $namespace): ?Dirent
     {
-        foreach ($this->entries() as $entry) {
-            if ($entry->path === $path && $entry->namespace === $namespace) {
+        $key = $namespace . $path;
+        $lo = 0;
+        $hi = $this->entryCount - 1;
+        while ($lo <= $hi) {
+            $mid = ($lo + $hi) >> 1;
+            $entry = $this->getEntry($mid);
+            $cmp = strcmp($entry->namespace . $entry->path, $key);
+            if ($cmp === 0) {
                 return $entry;
+            }
+            if ($cmp < 0) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid - 1;
             }
         }
         return null;
@@ -122,8 +167,7 @@ final class ZimArchive
 
     public function getEntry(int $index): Dirent
     {
-        $offset = $this->dirPointers[$index]
-            ?? throw new \OutOfBoundsException("No directory entry at index $index");
+        $offset = $this->dirPointer($index);
         $available = $this->size - $offset;
         if ($available < 8) {
             throw new \RuntimeException("Directory entry $index is truncated");
@@ -183,12 +227,17 @@ final class ZimArchive
         );
     }
 
+    /**
+     * The entry's blob. Redirects are followed unless $resolveRedirects is
+     * false, in which case a redirect throws like any other entry without
+     * content (link targets, deleted entries).
+     */
     public function getContent(int $index, bool $resolveRedirects = true): string
     {
         $entry = $this->getEntry($index);
         if ($entry->isRedirect) {
             if (!$resolveRedirects) {
-                return '';
+                throw new \RuntimeException("Entry {$entry->index} ('{$entry->path}') is a redirect to entry {$entry->redirectIndex}");
             }
             $entry = $this->followRedirects($entry);
         }
@@ -207,7 +256,8 @@ final class ZimArchive
     public function getMarkdown(int $index, bool $resolveRedirects = true): string
     {
         $html = $this->getContent($index, $resolveRedirects);
-        return (new HtmlConverter(['strip_tags' => true]))->convert($html);
+        $this->htmlConverter ??= new HtmlConverter(['strip_tags' => true]);
+        return $this->htmlConverter->convert($html);
     }
 
     /** MIME types whose content getReferences() scans for resource references. */
@@ -312,41 +362,61 @@ final class ZimArchive
     }
 
     /**
-     * zimdump-style extraction: writes every entry that carries a blob to
-     * $targetDir (created if needed), keyed by its path. Entries whose path
-     * collides on the filesystem (e.g. an article file blocking a parent
-     * directory) are parked under _exceptions/ with '/' escaped as '%2f',
-     * like zimdump. Returns the number of files written.
+     * zimdump-style extraction of every entry that carries a blob into
+     * $targetDir (created if needed), keyed by its path.
+     *
+     * New-namespace-scheme archives (format 6.1+) extract only the C
+     * (content) namespace, at the top level, like zimdump: M metadata and
+     * X indexes stay out (read them with getContent()). Older archives keep
+     * content in several namespaces (A, I, -, ...), so each goes in its own
+     * <namespace>/ subdirectory to avoid collisions.
+     *
+     * Entries whose path collides on the filesystem (e.g. an article file
+     * blocking a parent directory) are parked under _exceptions/ with '/'
+     * escaped as '%2f', like zimdump. Returns the number of files written;
+     * throws when a file cannot be written.
      */
     public function extract(string $targetDir): int
     {
         if (!self::ensureDir($targetDir)) {
             throw new \RuntimeException("Cannot create target directory: $targetDir");
         }
+        $newScheme = $this->usesNewNamespaceScheme();
         $written = 0;
         foreach ($this->entries() as $entry) {
             if ($entry->clusterNum === null || $entry->isSpecial()) {
                 continue;
             }
-            $relative = self::safeRelativePath($entry->path);
+            if ($newScheme && $entry->namespace !== 'C') {
+                continue;
+            }
+            $path = $newScheme ? $entry->path : $entry->namespace . '/' . $entry->path;
+            $relative = self::safeRelativePath($path);
             if ($relative === null) {
                 continue;
             }
             $content = $this->getContent($entry->index, false);
             $dest = $targetDir . DIRECTORY_SEPARATOR . $relative;
-            if (self::ensureDir(dirname($dest)) && !is_dir($dest)) {
-                file_put_contents($dest, $content);
-                $written++;
-                continue;
+            if (!self::ensureDir(dirname($dest)) || is_dir($dest)) {
+                $excDir = $targetDir . DIRECTORY_SEPARATOR . '_exceptions';
+                if (!self::ensureDir($excDir)) {
+                    throw new \RuntimeException("Cannot create directory: $excDir");
+                }
+                $dest = $excDir . DIRECTORY_SEPARATOR . str_replace('/', '%2f', $path);
             }
-            $excDir = $targetDir . DIRECTORY_SEPARATOR . '_exceptions';
-            if (!self::ensureDir($excDir)) {
-                throw new \RuntimeException("Cannot create directory: $excDir");
+            if (@file_put_contents($dest, $content) !== strlen($content)) {
+                throw new \RuntimeException("Cannot write $dest");
             }
-            file_put_contents($excDir . DIRECTORY_SEPARATOR . str_replace('/', '%2f', $entry->path), $content);
             $written++;
         }
         return $written;
+    }
+
+    /** Format 6.1+ puts all content in namespace C (libzim 7 and later). */
+    public function usesNewNamespaceScheme(): bool
+    {
+        return $this->header['major'] > 6
+            || ($this->header['major'] === 6 && $this->header['minor'] >= 1);
     }
 
     /** Creates $dir (recursively); false when it exists as a file or cannot be created. */
@@ -424,23 +494,35 @@ final class ZimArchive
 
         $add(
             'entry-count',
-            count($this->dirPointers) === $h['articleCount'],
-            sprintf('Header says %d entries, %d pointers readable', $h['articleCount'], count($this->dirPointers))
+            $this->entryCount === $h['articleCount'],
+            sprintf('Header says %d entries, %d pointers readable', $h['articleCount'], $this->entryCount)
         );
         $bad = 0;
-        foreach (array_keys($this->dirPointers) as $i) {
+        $unsorted = 0;
+        $previousKey = null;
+        for ($i = 0; $i < $this->entryCount; $i++) {
             try {
-                $this->getEntry($i);
+                $entry = $this->getEntry($i);
             } catch (\Throwable) {
                 $bad++;
+                $previousKey = null;
+                continue;
             }
+            $key = $entry->namespace . $entry->path;
+            if ($previousKey !== null && strcmp($previousKey, $key) >= 0) {
+                $unsorted++;
+            }
+            $previousKey = $key;
         }
         $add('directory-entries', $bad === 0, $bad === 0
-            ? sprintf('All %d entries parse', count($this->dirPointers))
+            ? sprintf('All %d entries parse', $this->entryCount)
             : "$bad entries failed to parse");
+        $add('path-order', $unsorted === 0, $unsorted === 0
+            ? 'Entries sorted by namespace and path (findEntry() relies on this)'
+            : "$unsorted entries out of namespace/path order; findEntry() may miss them");
 
         $add('mime-types', $this->mimeTypes !== [], sprintf('%d MIME types', count($this->mimeTypes)), 'warning');
-        $add('main-entry', isset($this->dirPointers[$h['mainEntry']]), sprintf('mainEntry = %d', $h['mainEntry']));
+        $add('main-entry', $h['mainEntry'] < $this->entryCount, sprintf('mainEntry = %d', $h['mainEntry']));
 
         if ($deep) {
             $bad = 0;
@@ -646,7 +728,10 @@ final class ZimArchive
     private function cluster(int $num): array
     {
         if (isset($this->clusterCache[$num])) {
-            return $this->clusterCache[$num];
+            // move to the most-recently-used end
+            $hit = $this->clusterCache[$num];
+            unset($this->clusterCache[$num]);
+            return $this->clusterCache[$num] = $hit;
         }
         $start = $this->clusterPointers[$num]
             ?? throw new \OutOfBoundsException("No cluster $num");
@@ -657,8 +742,18 @@ final class ZimArchive
         $codec = $info & 0x0F;
         $extended = ($info & 0x10) !== 0;
         $payload = substr($data, 1);
-        $raw = $this->inflate($payload, $codec, $extended);
-        return $this->clusterCache[$num] = [$extended, $raw];
+        $cluster = [$extended, $this->inflate($payload, $codec, $extended)];
+        if ($this->clusterCacheBytes === 0) {
+            return $cluster;
+        }
+        $size = strlen($cluster[1]);
+        while ($this->clusterCache !== [] && $this->clusterCacheUsed + $size > $this->clusterCacheBytes) {
+            $oldest = array_key_first($this->clusterCache);
+            $this->clusterCacheUsed -= strlen($this->clusterCache[$oldest][1]);
+            unset($this->clusterCache[$oldest]);
+        }
+        $this->clusterCacheUsed += $size;
+        return $this->clusterCache[$num] = $cluster;
     }
 
     /**
@@ -674,8 +769,8 @@ final class ZimArchive
             $h = $this->header;
             $starts = $this->clusterPointers;
             array_push($starts, $h['dirPtrPos'], $h['clusterPtrPos'], $h['titleIdxPos'], $h['mimeListPos'], $h['checksumPos'], $this->size);
-            if ($this->dirPointers !== []) {
-                $starts[] = min($this->dirPointers);
+            if ($this->entryCount > 0) {
+                $starts[] = $this->lowestDirentOffset();
             }
             $starts = array_unique(array_filter($starts, fn (int $o): bool => $o >= 0 && $o <= $this->size));
             sort($starts);
@@ -735,10 +830,11 @@ final class ZimArchive
         return $prev <= strlen($raw);
     }
 
+    /** MD5 of every byte before checksumPos (the range the format checksums). */
     private function checksum(): string
     {
         $ctx = hash_init('md5');
-        $remaining = $this->size - 16;
+        $remaining = $this->header['checksumPos'];
         fseek($this->handle, 0);
         while ($remaining > 0) {
             $chunk = fread($this->handle, min(1 << 20, $remaining));
@@ -751,15 +847,54 @@ final class ZimArchive
         return hash_final($ctx, true);
     }
 
+    /** Number of 8-byte pointers of a $count-long list at $pos that lie inside the file. */
+    private function readablePointers(int $pos, int $count): int
+    {
+        return $pos < 0 ? 0 : max(0, min($count, intdiv($this->size - $pos, 8)));
+    }
+
     /** @return int[] */
     private function parsePointerList(int $pos, int $count): array
     {
-        $count = min($count, intdiv(max(0, $this->size - $pos), 8));
-        $ptrs = [];
-        for ($i = 0; $i < $count; $i++) {
-            $ptrs[] = self::unpackInt('P', $this->readAt($pos + $i * 8, 8));
+        $count = $this->readablePointers($pos, $count);
+        return $count === 0 ? [] : self::unpackPointers($this->readAt($pos, $count * 8));
+    }
+
+    /** @return list<int> */
+    private static function unpackPointers(string $block): array
+    {
+        $values = unpack('P*', $block);
+        return is_array($values) ? array_values(array_filter($values, 'is_int')) : [];
+    }
+
+    /** File offset of directory entry $index, read one pointer page at a time. */
+    private function dirPointer(int $index): int
+    {
+        if ($index < 0 || $index >= $this->entryCount) {
+            throw new \OutOfBoundsException("No directory entry at index $index");
         }
-        return $ptrs;
+        $page = intdiv($index, self::POINTER_PAGE);
+        if ($page !== $this->dirPointerPageNo) {
+            $first = $page * self::POINTER_PAGE;
+            $count = min(self::POINTER_PAGE, $this->entryCount - $first);
+            $this->dirPointerPage = self::unpackPointers($this->readAt($this->header['dirPtrPos'] + $first * 8, $count * 8));
+            $this->dirPointerPageNo = $page;
+        }
+        return $this->dirPointerPage[$index % self::POINTER_PAGE];
+    }
+
+    /** Lowest dirent offset; one sequential pass over the pointer list. */
+    private function lowestDirentOffset(): int
+    {
+        $lowest = PHP_INT_MAX;
+        for ($first = 0; $first < $this->entryCount; $first += self::POINTER_PAGE) {
+            $count = min(self::POINTER_PAGE, $this->entryCount - $first);
+            $page = self::unpackPointers($this->readAt($this->header['dirPtrPos'] + $first * 8, $count * 8));
+            if ($page !== []) {
+                $lowest = min($lowest, ...$page);
+            }
+        }
+        return $lowest;
     }
 
     private function parseHeader(): void

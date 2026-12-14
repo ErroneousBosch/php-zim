@@ -83,4 +83,48 @@ final class LargeZimArchiveTest extends TestCase
             self::assertNotSame('', self::zim()->getContent($byCluster[$n]->index, false), "cluster $n");
         }
     }
+
+    public function testClusterCacheStaysBounded(): void
+    {
+        // touching every cluster once must not keep them all decompressed
+        // (~5.6 GB here); the bound is the 64 MiB default budget plus the
+        // largest single cluster (~91 MB), with slack
+        $clusters = self::zim()->getHeader()['clusterCount'];
+        $before = memory_get_usage();
+        for ($n = 0; $n < $clusters; $n++) {
+            self::zim()->getBlob($n, 0);
+        }
+        $growth = memory_get_usage() - $before;
+        self::assertLessThan(200 * 1024 * 1024, $growth, sprintf('retained %.0f MB after reading every cluster', $growth / 1e6));
+    }
+
+    public function testOpenDoesNotLoadPointerLists(): void
+    {
+        $before = memory_get_usage();
+        $zim = ZimArchive::open(self::ZIM);
+        $growth = memory_get_usage() - $before;
+        self::assertSame(519277, $zim->getEntryCount());
+        // 519k directory pointers as a PHP array cost ~8 MB+
+        self::assertLessThan(1024 * 1024, $growth, sprintf('open() retained %.1f MB', $growth / 1e6));
+    }
+
+    public function testFindEntryIsLogarithmic(): void
+    {
+        $count = self::zim()->getEntryCount();
+        $targets = [];
+        foreach ([0, 1, intdiv($count, 2), $count - 2, $count - 1] as $i) {
+            $targets[$i] = self::zim()->getEntry($i);
+        }
+        $start = hrtime(true);
+        for ($round = 0; $round < 20; $round++) {
+            foreach ($targets as $i => $entry) {
+                $found = self::zim()->findEntry($entry->path, $entry->namespace);
+                self::assertSame($i, $found?->index);
+            }
+        }
+        $ms = (hrtime(true) - $start) / 1e6;
+        // 100 lookups: a linear scan takes many seconds, binary search ~20 reads each
+        self::assertLessThan(500, $ms, sprintf('100 lookups took %.0f ms', $ms));
+        self::assertNull(self::zim()->findEntry('no/such/path', 'C'));
+    }
 }

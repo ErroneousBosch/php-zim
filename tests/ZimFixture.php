@@ -27,8 +27,11 @@ final class ZimFixture
         [1, 1, '<p>charlie</p>'],
     ];
 
-    /** @param callable(string): string $compress compresses cluster 1's blob data for $codec */
-    public static function build(string $file, int $codec, callable $compress): void
+    /**
+     * @param callable(string): string $compress compresses cluster 1's blob data for $codec
+     * @param int $minor header minor version: >= 1 is the new namespace scheme, 0 the old one
+     */
+    public static function build(string $file, int $codec, callable $compress, int $minor = 1): void
     {
         $mimeList = "text/html\0text/plain\0\0";
         $dirents = [
@@ -65,7 +68,7 @@ final class ZimFixture
         ksort($direntOffsets);
 
         $header = 'ZIM' . "\x04"
-            . pack('vv', 6, 1)
+            . pack('vv', 6, $minor)
             . str_repeat("\xAB", 16)
             . pack('VV', count($dirents), count($clusters))
             . pack('PPPP', $dirPtrPos, -1, $clusterPtrPos, $mimePos)

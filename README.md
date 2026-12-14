@@ -44,11 +44,18 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 - Entries live in namespaces; modern Kiwix archives use `C` for content
   (older files use `A`), `M` for metadata, `W` for well-known entries.
 - `validate(true)` decompresses every cluster — heavy for very large archives.
+- Decompressed clusters are cached in an LRU with a 64 MiB budget
+  (`ZimArchive::open($path, $clusterCacheBytes)`; 0 disables caching). The
+  most recent cluster is always kept, so peak use is the budget plus the
+  largest single cluster.
 - `validate(true)` also runs the `zimcheck` CLI when installed and merges its
   findings in as `zimcheck.*` entries; without the tool only the built-in
   checks run.
-- The title index is not parsed (many writers omit it); `findEntry()` is a
-  linear scan.
+- The title index is not parsed (many writers omit it); `findEntry()`
+  binary-searches the path-sorted directory pointer list instead, and
+  `validate()` reports archives that break that order (`path-order`).
+- Directory pointers are read on demand in 8 KiB pages, so `open()` uses
+  constant memory regardless of entry count.
 - `getMarkdown()` runs `league/html-to-markdown` with `strip_tags` enabled so
   div/span scaffolding in ZIM articles does not survive; it needs ext-dom and
   ext-xml (pulled in by the dependency itself).
@@ -72,9 +79,11 @@ ddev start
 ```
 
 The root `index.php` renders a live demo: environment with extension/CLI
-fallback status, archive overview, deep validation (including merged
+fallback status, archive overview, on-demand validation (including merged
 zimcheck findings when that tool is installed), and an entry browser with a
 content view. Query params: `?file=` (any .zim inside the project),
+`?validate=quick|deep` (run validation; off by default because it reads the
+whole archive),
 `?q=` (filter by path or title), `?entry=` (view an entry),
 `?view=markdown` (render a text/html entry as Markdown instead of raw HTML).
 `.ddev/config.yaml` adds the `zstd` CLI to the web container so the
