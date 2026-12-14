@@ -49,6 +49,11 @@ $md = $zim->getMarkdown($index);   // same content converted to Markdown
 $text = $zim->getText($index);     // main content only, as plain text
 $md = $zim->getMarkdown($index, clean: true);  // main content only, as Markdown
 $html = $zim->getCleanHtml($index);  // main content only, as an HTML fragment
+
+foreach ($zim->getChunks($index, maxChars: 2000, overlapChars: 200) as $chunk) {
+    $chunk->headings;                  // ['History', 'Early period']
+    $chunk->withContext($entry->title);  // "Water › History › Early period\n\n<text>"
+}
 $zim->extract('./out');           // zimdump-identical dump, redirects as HTML pages
 $zim->extract('./out', redirects: false);  // content only
 
@@ -94,6 +99,14 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   entry's `title`. `getText()` keeps `<pre>` formatting and puts table
   cells on tab-separated lines. Uses PHP 8.4's `Dom\HTMLDocument` (HTML5
   parser), always reading content as UTF-8.
+- `getChunks()` splits the cleaned content for embedding (`Chunker`, also
+  usable on its own). Headings define sections and a chunk never spans two;
+  paragraphs, lists, tables and code are packed up to `maxChars`
+  characters (not tokens) and split only when one block alone is too long
+  (at lines, then sentences, then words). Layout tables are read as
+  containers. `overlapChars` repeats the previous chunk's tail, from a
+  sentence boundary where possible; chunks never exceed `maxChars`. Short
+  sections give short chunks.
 - `getReferences()` scans resource-bearing tags (`img`, `link`, `script`,
   `source`, `video`, `audio`, `embed`, `object`, `track`, `iframe`, inline
   CSS `url()`), resolves internal references relative to the entry's

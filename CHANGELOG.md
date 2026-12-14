@@ -21,6 +21,11 @@ between minor versions).
   `getMarkdown(clean: true)` keep an article's main content, with profiles
   chosen from the Scraper metadata (mwoffliner, sotoki, generic). The
   `HtmlCleaner` class is usable on its own.
+- `getChunks()` / `Chunker`: heading-aware chunking of cleaned content
+  into `Chunk` objects (text, ordinal, heading trail, `withContext()`),
+  sized in characters with optional overlap.
+- sotoki cleaning labels the question and answers as h1 and demotes
+  headings inside posts, so they stay under their answer.
 - `ext-dom` is now a declared requirement (previously pulled in only by
   league/html-to-markdown).
 

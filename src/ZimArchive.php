@@ -421,6 +421,19 @@ final class ZimArchive
         );
     }
 
+    /**
+     * The entry's cleaned content (getCleanHtml()) split into chunks for
+     * embedding: sections follow the headings, blocks are packed up to
+     * $maxChars characters, and each chunk records its heading trail (see
+     * Chunker). Chunk::withContext($entry->title) prefixes the trail.
+     *
+     * @return list<Chunk>
+     */
+    public function getChunks(int $index, int $maxChars = 2000, int $overlapChars = 0, bool $resolveRedirects = true): array
+    {
+        return Chunker::chunk($this->getCleanHtml($index, $resolveRedirects), $maxChars, $overlapChars);
+    }
+
     /** MIME types whose content getReferences() scans for resource references. */
     private const HTML_MIMES = ['text/html', 'application/xhtml+xml'];
 

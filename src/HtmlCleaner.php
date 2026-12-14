@@ -16,7 +16,8 @@ use Dom\Node;
  *   citation markers, edit links, navboxes, tables of contents or the ZIM
  *   footer. Infoboxes are kept (they carry facts).
  * - sotoki (StackExchange): the question, then each answer under an
- *   "Answer (score N, accepted)" heading; votes, user cards and comments
+ *   "Answer (score N, accepted)" heading (h1; headings inside posts are
+ *   demoted one level); votes, user cards and comments
  *   are dropped.
  * - anything else: the first main/article/[role=main] element, or the
  *   body, without navigation and page furniture.
@@ -69,9 +70,21 @@ final class HtmlCleaner
     public static function toText(string $html): string
     {
         $doc = HTMLDocument::createFromString('<!DOCTYPE html><body>' . $html, LIBXML_NOERROR, 'UTF-8');
+        return self::nodeText($doc->body ?? $doc);
+    }
+
+    /**
+     * Plain text of one DOM node, laid out like toText().
+     *
+     * @internal used by Chunker
+     */
+    public static function nodeText(Node $node): string
+    {
+        $pre = $node instanceof Element && $node->tagName === 'PRE';
         $out = '';
-        self::appendText($doc->body ?? $doc, $out, false);
-        return trim($out);
+        self::appendText($node, $out, $pre);
+        // a <pre> keeps its first line's indentation
+        return $pre ? trim($out, "\n") : trim($out);
     }
 
     // -------------------------------------------------------------- profiles
@@ -93,7 +106,7 @@ final class HtmlCleaner
             return null;
         }
         $out = $doc->createElement('div');
-        $out->append(self::heading($doc, 'Question'), $question);
+        $out->append(self::heading($doc, 'Question'), self::demoteHeadings($doc, $question));
         foreach ($doc->querySelectorAll('#answers .answer') as $answer) {
             $body = $answer->querySelector('.js-post-body');
             if ($body === null) {
@@ -108,7 +121,7 @@ final class HtmlCleaner
             if ($notes !== []) {
                 $label .= ' (' . implode(', ', $notes) . ')';
             }
-            $out->append(self::heading($doc, $label), $body);
+            $out->append(self::heading($doc, $label), self::demoteHeadings($doc, $body));
         }
         return $out;
     }
@@ -148,11 +161,24 @@ final class HtmlCleaner
         }
     }
 
+    /** A top-level (h1) heading; post headings are demoted below it. */
     private static function heading(HTMLDocument $doc, string $text): Element
     {
-        $h = $doc->createElement('h2');
+        $h = $doc->createElement('h1');
         $h->textContent = $text;
         return $h;
+    }
+
+    /** $root with every heading one level lower (h1 becomes h2, ...; h6 stays). */
+    private static function demoteHeadings(HTMLDocument $doc, Element $root): Element
+    {
+        foreach ($root->querySelectorAll('h1, h2, h3, h4, h5') as $heading) {
+            $level = (int) substr($heading->tagName, 1);
+            $demoted = $doc->createElement('h' . ($level + 1));
+            $demoted->append(...$heading->childNodes);
+            $heading->replaceWith($demoted);
+        }
+        return $root;
     }
 
     /** Elements whose content is never text. */
