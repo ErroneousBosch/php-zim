@@ -13,6 +13,10 @@ between minor versions).
   (Title, Name, Language, Date, Source, Scraper, ...), cached after the
   first call; `getMetadataItem()` reads any single item, including binary
   ones such as `Illustration_48x48@1`.
+- `articles()`: iterate HTML content articles only, keyed by entry index,
+  scanning just the content namespace. `frontOnly` keeps the front articles
+  listed in `X/listing/titleOrdered/v1` (e.g. drops paginated StackExchange
+  tag listings); `clusterOrder` yields in cluster order for bulk passes.
 
 ## [0.1.0] - 2026-12-14
 

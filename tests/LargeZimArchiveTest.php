@@ -58,6 +58,30 @@ final class LargeZimArchiveTest extends TestCase
         self::assertArrayHasKey('C', $namespaces);
     }
 
+    public function testFrontArticlesDropPaginatedTagListings(): void
+    {
+        $all = 0;
+        foreach (self::zim()->articles() as $entry) {
+            $all++;
+        }
+        $front = 0;
+        $tagPages = 0;
+        $pagedTagPages = 0;
+        foreach (self::zim()->articles(frontOnly: true, clusterOrder: true) as $entry) {
+            $front++;
+            if (str_starts_with($entry->path, 'questions/tagged/')) {
+                $tagPages++;
+                $pagedTagPages += (int) str_contains($entry->path, '_page=');
+            }
+        }
+        self::assertSame(177225, $all);
+        // X/listing/titleOrdered/v1 lists 165653 entries, all of them articles
+        self::assertSame(165653, $front);
+        // sotoki lists each tag's first page as a front article, not its later pages
+        self::assertSame(1011, $tagPages);
+        self::assertSame(0, $pagedTagPages);
+    }
+
     public function testMainEntryContent(): void
     {
         $main = self::zim()->getMainEntry();

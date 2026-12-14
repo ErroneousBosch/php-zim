@@ -39,6 +39,11 @@ foreach ($zim->entries() as $entry) {
     echo $entry->namespace, '/', $entry->path, ' -> ', $entry->title, "\n";
 }
 
+// HTML articles only (no redirects, resources or metadata), keyed by index
+foreach ($zim->articles(frontOnly: true, clusterOrder: true) as $index => $entry) {
+    $markdown = $zim->getMarkdown($index);
+}
+
 $html = $zim->getContent($index);  // resolves redirects
 $md = $zim->getMarkdown($index);   // same content converted to Markdown
 $zim->extract('./out');           // zimdump-identical dump, redirects as HTML pages
@@ -62,6 +67,10 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 - `validate(true)` also runs the `zimcheck` CLI when installed and merges its
   findings in as `zimcheck.*` entries; without the tool only the built-in
   checks run. See [zim-tools versions](#zim-tools-versions).
+- `articles()` yields non-redirect HTML entries from the content namespace
+  (`C`, or `A` before format 6.1). `frontOnly` keeps those listed in
+  `X/listing/titleOrdered/v1`; archives without that listing (format 5)
+  yield every article. `clusterOrder` reads each cluster at most once.
 - The title index is not parsed (many writers omit it); `findEntry()`
   binary-searches the path-sorted directory pointer list instead, and
   `validate()` reports archives that break that order (`path-order`).

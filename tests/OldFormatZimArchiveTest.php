@@ -68,6 +68,12 @@ final class OldFormatZimArchiveTest extends TestCase
         self::assertSame('InstallGentoo Wiki', $meta['Title']);
         self::assertSame('2019-09-18', $meta['Date']);
 
+        // format 5 uses the A namespace and has no front-article listing
+        $articles = array_keys(iterator_to_array($zim->articles()));
+        self::assertCount(406, $articles);
+        self::assertSame($articles, array_keys(iterator_to_array($zim->articles(frontOnly: true))));
+        self::assertSame('A', $zim->getEntry($articles[0])->namespace);
+
         $checks = array_column($zim->validate(true), null, 'check');
         foreach ($checks as $check) {
             if (!str_starts_with($check['check'], 'zimcheck')) {

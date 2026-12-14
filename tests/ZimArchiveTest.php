@@ -94,6 +94,37 @@ final class ZimArchiveTest extends TestCase
         self::assertNull(self::zim()->getMetadataItem('NoSuchItem'));
     }
 
+    public function testArticles(): void
+    {
+        $zim = self::zim();
+        $articles = iterator_to_array($zim->articles());
+        self::assertCount(400, $articles);
+        $previous = -1;
+        foreach ($articles as $index => $entry) {
+            self::assertSame($index, $entry->index);
+            self::assertGreaterThan($previous, $index);
+            self::assertSame(['C', 'text/html', false], [$entry->namespace, $entry->mimeType, $entry->isRedirect]);
+            $previous = $index;
+        }
+        // matches a filter over every entry
+        $expected = 0;
+        foreach ($zim->entries() as $entry) {
+            $expected += (int) ($entry->namespace === 'C' && !$entry->isRedirect && $entry->mimeType === 'text/html');
+        }
+        self::assertSame($expected, count($articles));
+
+        // every article here is a front article (v1 lists them plus 41 redirects)
+        self::assertSame(array_keys($articles), array_keys(iterator_to_array($zim->articles(frontOnly: true))));
+
+        // cluster order: same set, non-decreasing cluster numbers
+        $byCluster = iterator_to_array($zim->articles(clusterOrder: true));
+        self::assertEqualsCanonicalizing(array_keys($articles), array_keys($byCluster));
+        $clusters = array_map(fn ($e) => $e->clusterNum, array_values($byCluster));
+        $sorted = $clusters;
+        sort($sorted);
+        self::assertSame($sorted, $clusters);
+    }
+
     public function testHtmlContent(): void
     {
         foreach (self::zim()->entries() as $entry) {

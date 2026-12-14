@@ -214,6 +214,71 @@ final class ZimArchive
     }
 
     /**
+     * Content articles: non-redirect HTML entries in the content namespace
+     * (C, or A in archives older than format 6.1), keyed by entry index.
+     * Scans only the content namespace's slice of the pointer list.
+     *
+     * $frontOnly keeps only front articles, the pages a reader would open
+     * directly, as listed in X/listing/titleOrdered/v1; the writer
+     * decides what counts (sotoki, for instance, lists each tag's first
+     * page but not its later pages). Archives without that
+     * listing (all format-5 ones) yield every article.
+     *
+     * $clusterOrder yields in cluster order instead of path order, so a full
+     * pass decompresses each cluster at most once whatever the cache size.
+     * How much that saves depends on the writer's layout: sotoki stores
+     * articles roughly in path order, so on the DIY StackExchange archive a
+     * full pass was only ~8% faster.
+     *
+     * @return \Generator<int, Dirent>
+     */
+    public function articles(bool $frontOnly = false, bool $clusterOrder = false): \Generator
+    {
+        // the namespace's entries span [lowerBound(ns), lowerBound(next letter))
+        [$first, $end] = $this->usesNewNamespaceScheme()
+            ? [$this->lowerBound('C'), $this->lowerBound('D')]
+            : [$this->lowerBound('A'), $this->lowerBound('B')];
+        $front = $frontOnly ? $this->frontArticleMap() : null;
+
+        $articles = (function () use ($first, $end, $front): \Generator {
+            for ($index = $first; $index < $end; $index++) {
+                if ($front !== null && $front[$index] === "\0") {
+                    continue;
+                }
+                $entry = $this->getEntry($index);
+                if (!$entry->isRedirect && $entry->clusterNum !== null
+                    && in_array($entry->mimeType, self::HTML_MIMES, true)) {
+                    yield $index => $entry;
+                }
+            }
+        })();
+        yield from $clusterOrder ? $this->inClusterOrder($articles) : $articles;
+    }
+
+    /**
+     * One byte per entry index, "\1" for entries listed in
+     * X/listing/titleOrdered/v1 and "\0" otherwise; null when the archive
+     * has no such listing. Out-of-range ids are ignored.
+     */
+    private function frontArticleMap(): ?string
+    {
+        $listing = $this->findEntry('listing/titleOrdered/v1', 'X');
+        if ($listing === null || $listing->clusterNum === null || $listing->blobNum === null) {
+            return null;
+        }
+        $ids = $this->getBlob($listing->clusterNum, $listing->blobNum);
+        $map = str_repeat("\0", $this->entryCount);
+        $count = intdiv(strlen($ids), 4);
+        for ($i = 0; $i < $count; $i++) {
+            $id = self::unpackInt('V', substr($ids, 4 * $i, 4));
+            if ($id < $this->entryCount) {
+                $map[$id] = "\1";
+            }
+        }
+        return $map;
+    }
+
+    /**
      * Index of the first entry whose namespace + path sorts at or after
      * $key (bytewise), or entryCount when none does.
      */
@@ -458,7 +523,7 @@ final class ZimArchive
         $newScheme = $this->usesNewNamespaceScheme();
         $written = 0;
         $outputPath = static fn (Dirent $e): string => $newScheme ? $e->path : $e->namespace . '/' . $e->path;
-        foreach ($this->entriesInClusterOrder() as $entry) {
+        foreach ($this->inClusterOrder($this->entries()) as $entry) {
             if ($newScheme && $entry->namespace !== 'C') {
                 continue;
             }
@@ -493,24 +558,28 @@ final class ZimArchive
     }
 
     /**
-     * All entries in libzim's "efficient" order, which zimdump dumps in:
-     * sorted by cluster number, then entry index, with redirects and other
-     * contentless entries counted as cluster 0. Extracting in this order
-     * also decompresses each cluster once instead of revisiting evicted ones.
-     * Counting sort over packed u32 strings (8 bytes per entry in total).
+     * $entries in libzim's "efficient" order, which zimdump dumps in:
+     * sorted by cluster number, then by position in $entries, with
+     * redirects and other contentless entries counted as cluster 0. Reading
+     * in this order decompresses each cluster once instead of revisiting
+     * evicted ones. Counting sort over packed u32 strings (8 bytes per
+     * entry); entries are re-read on yield, so memory stays bounded.
      *
-     * @return \Generator<int, Dirent>
+     * @param iterable<Dirent> $entries
+     * @return \Generator<int, Dirent> keyed by entry index
      */
-    private function entriesInClusterOrder(): \Generator
+    private function inClusterOrder(iterable $entries): \Generator
     {
         $keys = '';
+        $indices = '';
         $counts = [];
-        for ($i = 0; $i < $this->entryCount; $i++) {
-            $entry = $this->getEntry($i);
+        foreach ($entries as $entry) {
             $key = $entry->isSpecial() ? 0 : (int) $entry->clusterNum;
             $keys .= pack('V', $key);
+            $indices .= pack('V', $entry->index);
             $counts[$key] = ($counts[$key] ?? 0) + 1;
         }
+        $total = intdiv(strlen($indices), 4);
         ksort($counts);
         $next = [];
         $position = 0;
@@ -518,17 +587,17 @@ final class ZimArchive
             $next[$key] = $position;
             $position += $count;
         }
-        $order = str_repeat("\0", 4 * $this->entryCount);
-        for ($i = 0; $i < $this->entryCount; $i++) {
+        $order = str_repeat("\0", 4 * $total);
+        for ($i = 0; $i < $total; $i++) {
             $at = 4 * $next[self::unpackInt('V', substr($keys, 4 * $i, 4))]++;
-            $packed = pack('V', $i);
             for ($b = 0; $b < 4; $b++) {
-                $order[$at + $b] = $packed[$b];
+                $order[$at + $b] = $indices[4 * $i + $b];
             }
         }
-        unset($keys, $counts, $next);
-        for ($p = 0; $p < $this->entryCount; $p++) {
-            yield $this->getEntry(self::unpackInt('V', substr($order, 4 * $p, 4)));
+        unset($keys, $indices, $counts, $next);
+        for ($p = 0; $p < $total; $p++) {
+            $index = self::unpackInt('V', substr($order, 4 * $p, 4));
+            yield $index => $this->getEntry($index);
         }
     }
 
