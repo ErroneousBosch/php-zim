@@ -1,0 +1,163 @@
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use OpenZim\ZimArchive;
+use OpenZim\ZimTools;
+
+$root = __DIR__;
+$fileParam = (string) ($_GET['file'] ?? 'openZIM_wikiciv_en_all_maxi.zim');
+$path = realpath($root . '/' . $fileParam) ?: realpath($fileParam);
+if ($path === false || !str_starts_with($path, $root . DIRECTORY_SEPARATOR) || !str_ends_with(strtolower($path), '.zim')) {
+    http_response_code(400);
+    exit('`file` must point to a .zim archive inside the project directory.');
+}
+
+$zim = ZimArchive::open($path);
+$header = $zim->getHeader();
+$checks = $zim->validate(true);
+
+$q = trim((string) ($_GET['q'] ?? ''));
+$matches = [];
+$mimes = [];
+foreach ($zim->entries() as $entry) {
+    $mimes[$entry->mimeType] = true;
+    if ($q === '' || str_contains($entry->path, $q) || str_contains($entry->title, $q)) {
+        $matches[] = $entry;
+    }
+}
+$shown = array_slice($matches, 0, 50);
+
+$detail = $content = null;
+$detailError = null;
+if (isset($_GET['entry'])) {
+    try {
+        $detail = $zim->getEntry((int) $_GET['entry']);
+        $content = $zim->getContent($detail->index);
+    } catch (\Throwable $e) {
+        $detailError = $e->getMessage();
+    }
+}
+$markdown = null;
+if ($detail !== null && $content !== null && $detail->mimeType === 'text/html'
+    && ($_GET['view'] ?? '') === 'markdown') {
+    try {
+        $markdown = $zim->getMarkdown($detail->index);
+    } catch (\Throwable) {
+        // conversion failed; stay on the HTML view
+    }
+}
+
+$e = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+$url = static fn (array $params): string => '?' . http_build_query($params + ['file' => $fileParam]);
+
+$zimcheck = ZimTools::available('zimcheck');
+$envRows = [
+    'PHP' => PHP_VERSION,
+    'ext-zlib' => extension_loaded('zlib') ? 'loaded' : 'missing (CLI fallback)',
+    'ext-zstd' => extension_loaded('zstd') ? 'loaded' : 'missing (CLI fallback)',
+    'ext-bz2' => extension_loaded('bz2') ? 'loaded' : 'missing (CLI fallback)',
+    'zimcheck CLI' => $zimcheck ? 'installed (merged into validation)' : 'not installed (native checks only)',
+    'zimdump CLI' => ZimTools::available('zimdump') ? 'installed' : 'not installed',
+];
+?>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>php-zim demo</title>
+<style>
+body { font: 14px/1.5 system-ui, sans-serif; margin: 2em auto; max-width: 60em; color: #222; }
+h1 { font-size: 1.4em; } h2 { font-size: 1.1em; margin-top: 1.6em; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #ccc; padding: 4px 8px; text-align: left; vertical-align: top; }
+th { background: #f0f0f0; }
+.ok { color: #170; } .error { color: #b00; font-weight: bold; } .warning { color: #a60; }
+pre { background: #f6f6f6; padding: 8px; overflow-x: auto; max-height: 30em; }
+code { background: #f0f0f0; padding: 0 3px; }
+</style>
+</head>
+<body>
+<h1>php-zim demo</h1>
+<p>Reading <code><?= $e($path) ?></code> (<?= number_format(filesize($path)) ?> bytes)
+with pure PHP<?= $zimcheck ? ' plus the zimcheck CLI for validation' : '' ?>.</p>
+
+<h2>Environment</h2>
+<table>
+<?php foreach ($envRows as $name => $value): ?>
+<tr><th><?= $e($name) ?></th><td><?= $e($value) ?></td></tr>
+<?php endforeach; ?>
+</table>
+
+<h2>Archive overview</h2>
+<table>
+<tr><th>Format version</th><td><?= (int) $header['major'] ?>.<?= (int) $header['minor'] ?></td></tr>
+<tr><th>UUID</th><td><code><?= $e($zim->getUuid()) ?></code></td></tr>
+<tr><th>Entries</th><td><?= number_format($zim->getEntryCount()) ?></td></tr>
+<tr><th>Clusters</th><td><?= (int) $header['clusterCount'] ?></td></tr>
+<tr><th>MIME types</th><td><?= count($mimes) ?> distinct in use</td></tr>
+<tr><th>Title index</th><td><?= $header['titleIdxPos'] === -1 ? 'absent' : 'present' ?></td></tr>
+</table>
+
+<h2>Validation (deep)</h2>
+<p><?= count($checks) ?> checks; <?= count(array_filter($checks, static fn (array $c): bool => !$c['ok'] && $c['level'] === 'error')) ?> errors.</p>
+<table>
+<tr><th>Check</th><th>Level</th><th>Result</th><th>Message</th></tr>
+<?php foreach ($checks as $c): ?>
+<tr>
+<td><?= $e($c['check']) ?></td>
+<td class="<?= $e($c['level']) ?>"><?= $e($c['level']) ?></td>
+<td class="<?= $c['ok'] ? 'ok' : $e($c['level']) ?>"><?= $c['ok'] ? 'ok' : 'FAIL' ?></td>
+<td><?= $e($c['message']) ?></td>
+</tr>
+<?php endforeach; ?>
+</table>
+
+<h2>Entries</h2>
+<form><input type="hidden" name="file" value="<?= $e($fileParam) ?>">
+<input name="q" value="<?= $e($q) ?>" placeholder="filter path or title">
+<button>Filter</button>
+</form>
+<p><?= number_format(count($matches)) ?> matching entries<?= count($matches) > count($shown) ? ', showing first ' . count($shown) : '' ?>.</p>
+<table>
+<tr><th>#</th><th>NS</th><th>MIME</th><th>Path</th><th>Title</th><th>Kind</th></tr>
+<?php foreach ($shown as $entry): ?>
+<tr>
+<td><?= $entry->index ?></td>
+<td><?= $e($entry->namespace) ?></td>
+<td><?= $e($entry->mimeType) ?></td>
+<td><a href="<?= $e($url(['entry' => $entry->index])) ?>"><?= $e($entry->path) ?></a></td>
+<td><?= $e($entry->title) ?></td>
+<td><?= $entry->isRedirect ? 'redirect' : 'article' ?></td>
+</tr>
+<?php endforeach; ?>
+</table>
+
+<?php if ($detail !== null): ?>
+<h2>Entry <?= $detail->index ?></h2>
+<?php if ($detailError !== null): ?>
+<p class="error"><?= $e($detailError) ?></p>
+<?php else: ?>
+<p><?= $e($detail->namespace) ?> / <code><?= $e($detail->path) ?></code> / <?= $e($detail->mimeType) ?>
+<?= $detail->isRedirect ? '(redirect)' : '' ?><?= $content === null ? '' : ' / ' . number_format(strlen($content)) . ' bytes of content' ?><?=
+    $detail->mimeType === 'text/html' && $content !== null
+        ? ' — <a href="' . $e($url(['entry' => $detail->index, 'view' => $markdown !== null ? 'html' : 'markdown'])) . '">'
+            . ($markdown !== null ? 'View as HTML' : 'View as Markdown') . '</a>'
+        : '' ?></p>
+<?php if ($content !== null): ?>
+<?php $body = $markdown ?? $content; ?>
+<pre><?= $e(substr($body, 0, 4000)) ?><?= strlen($body) > 4000 ? "\n… truncated" : '' ?></pre>
+<?php if ($detail->mimeType === 'text/html'): ?>
+<h2>Rendered HTML</h2>
+<p>The extracted HTML rendered in a sandboxed iframe; internal ZIM resources
+(images, CSS) will not load.</p>
+<iframe sandbox srcdoc="<?= $e($content) ?>" title="Rendered entry"
+ style="width: 100%; height: 40em; border: 1px solid #ccc;"></iframe>
+<?php endif; ?>
+<?php endif; ?>
+<?php endif; ?>
+<?php endif; ?>
+</body>
+</html>

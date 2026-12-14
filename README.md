@@ -1,0 +1,98 @@
+# php-zim
+
+Read OpenZIM files in pure PHP — the reader-side equivalents of ZimTools'
+`zimcheck` (validation) and `zimdump` (listing/extraction).
+
+## Requirements
+
+- PHP >= 8.4
+- Every codec uses its native PHP extension when installed and otherwise
+  falls back to a CLI tool:
+
+  | codec  | extension | CLI fallback    |
+  |--------|-----------|-----------------|
+  | zlib   | ext-zlib  | `python3`       |
+  | zstd   | ext-zstd  | `zstd -dc`      |
+  | bzip2  | ext-bz2   | `bzip2 -dc`     |
+  | lzma   | —         | `xz -dc`        |
+
+## Usage
+
+```php
+$zim = OpenZim\ZimArchive::open('archive.zim');
+
+$zim->getUuid();        // archive UUID
+$zim->getEntryCount();  // directory entries
+$zim->getMainEntry();   // main entry (Dirent)
+
+foreach ($zim->entries() as $entry) {
+    echo $entry->namespace, '/', $entry->path, ' -> ', $entry->title, "\n";
+}
+
+$html = $zim->getContent($index);  // resolves redirects
+$md = $zim->getMarkdown($index);   // same content converted to Markdown
+$zim->extract('./out');           // extract all blobs to a directory
+
+$refs = $zim->getReferences($index);             // images/CSS/scripts/media it references
+$imgs = $zim->getReferences($index, ['image']);  // filter by type or extension ('.png' works too)
+
+$checks = $zim->validate(deep: true);  // zimcheck-style integrity report
+```
+
+## Notes
+
+- Entries live in namespaces; modern Kiwix archives use `C` for content
+  (older files use `A`), `M` for metadata, `W` for well-known entries.
+- `validate(true)` decompresses every cluster — heavy for very large archives.
+- `validate(true)` also runs the `zimcheck` CLI when installed and merges its
+  findings in as `zimcheck.*` entries; without the tool only the built-in
+  checks run.
+- The title index is not parsed (many writers omit it); `findEntry()` is a
+  linear scan.
+- `getMarkdown()` runs `league/html-to-markdown` with `strip_tags` enabled so
+  div/span scaffolding in ZIM articles does not survive; it needs ext-dom and
+  ext-xml (pulled in by the dependency itself).
+- `getReferences()` scans resource-bearing tags (`img`, `link`, `script`,
+  `source`, `video`, `audio`, `embed`, `object`, `track`, `iframe`, inline
+  CSS `url()`), resolves internal references relative to the entry's
+  directory (as written first, then percent-decoded once), and reports
+  external URLs with `index => null`. Navigation `<a href>` links are
+  excluded.
+- Compression ids follow the ZIM spec: 0 and 1=none, 2=zlib, 3=bzip2,
+  4=lzma (xz), 5=zstd. Clusters whose payload does not match their codec id are retried as raw
+  (some writers emit raw data under a non-zero id).
+
+## Demo page (ddev)
+
+The repo is also a ddev project. With Docker running:
+
+```bash
+ddev start
+# then open https://php-zim.ddev.site/
+```
+
+The root `index.php` renders a live demo: environment with extension/CLI
+fallback status, archive overview, deep validation (including merged
+zimcheck findings when that tool is installed), and an entry browser with a
+content view. Query params: `?file=` (any .zim inside the project),
+`?q=` (filter by path or title), `?entry=` (view an entry),
+`?view=markdown` (render a text/html entry as Markdown instead of raw HTML).
+`.ddev/config.yaml` adds the `zstd` CLI to the web container so the
+decompression fallback works there without ext-zstd.
+
+## Tests & quality gates
+
+```bash
+composer install
+composer test      # PHPUnit against the bundled sample archive
+composer analyse   # PHPStan (level max)
+composer fix       # PHP CS Fixer (PSR-12)
+```
+
+Tests run against the bundled sample archive
+(`openZIM_wikiciv_en_all_maxi.zim`) and skip when it is absent.
+`tests/ZimFixture.php` builds tiny synthetic archives with a non-libzim
+section layout and every codec id. `LargeZimArchiveTest` (group
+`large-archive`) runs against the ~2 GB
+`openZIM_diy.stackexchange.com_en_all_.zim` when present; exclude it with
+`vendor/bin/phpunit --exclude-group large-archive`.

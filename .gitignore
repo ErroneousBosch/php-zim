@@ -5,3 +5,15 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# PHP tooling
+/vendor/
+/.phpunit.cache/
+/.php-cs-fixer.cache
+/tests/.extract-test/
+
+# IDE
+/.idea/
+
+# Large test archive (~2 GB); LargeZimArchiveTest skips when absent
+/openZIM_diy.stackexchange.com_en_all_.zim
