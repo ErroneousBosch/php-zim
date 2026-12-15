@@ -5,24 +5,25 @@ declare(strict_types=1);
 namespace OpenZim;
 
 /**
- * Writes an archive's articles as JSON Lines, one object per chunk, for
- * embedding pipelines in any language (bin/zim2jsonl is the command-line
- * front end). Each line:
+ * Writes an archive's documents (ZimArchive::documents()) as JSON Lines,
+ * one object per chunk, for embedding pipelines in any language
+ * (bin/zim2jsonl is the command-line front end). Each line:
  *
  *   id          content-derived chunk UUID (Chunk::$id)
  *   archive     ZimArchive::getArchiveKey()
  *   index       entry index (resume point; see resumePoint())
- *   path, title the article
- *   url         ZimArchive::getSourceUrl(), or null
- *   language    the archive's Language metadata, or null
+ *   path, title the document
+ *   url         Document::$url (the original page, video or book), or null
+ *   language    Document::$language (e.g. the transcript's), else the
+ *               archive's Language metadata, or null
  *   headings    heading trail, outermost first
  *   ordinal     chunk position within the article
  *   text        the chunk text
  *   embed_text  Chunk::withContext($title): text with "Title › Heading" prefixed
  *   aliases     ZimArchive::getAliases() (when enabled), else []
  *
- * Each article's lines are written with a single fwrite(), so an
- * interrupted export ends at most with one incomplete article, which
+ * Each document's lines are written with a single fwrite(), so an
+ * interrupted export ends at most with one incomplete document, which
  * resumePoint() trims.
  */
 final class JsonlExporter
@@ -39,21 +40,22 @@ final class JsonlExporter
     }
 
     /**
-     * Writes every article's chunks to $out.
+     * Writes every document's chunks to $out.
      *
-     * @param iterable<int, Dirent> $articles usually ZimArchive::articles(...)
+     * @param iterable<Document> $documents usually ZimArchive::documents(...)
      * @param resource $out
      * @param (callable(int $articles, int $chunks, int $lastIndex): void)|null $progress
-     *        called after each article
+     *        called after each document
      * @return array{articles: int, chunks: int}
      */
-    public function export(iterable $articles, $out, ?callable $progress = null): array
+    public function export(iterable $documents, $out, ?callable $progress = null): array
     {
         $articleCount = 0;
         $chunkCount = 0;
-        foreach ($articles as $index => $entry) {
+        foreach ($documents as $document) {
+            $index = $document->index;
             $lines = '';
-            foreach ($this->records($index, $entry) as $record) {
+            foreach ($this->records($document) as $record) {
                 $lines .= json_encode($record, self::JSON_FLAGS) . "\n";
                 $chunkCount++;
             }
@@ -69,30 +71,29 @@ final class JsonlExporter
     }
 
     /**
-     * The JSON records (as arrays) for one article.
+     * The JSON records (as arrays) for one document.
      *
      * @return list<array{id: string, archive: string, index: int, path: string, title: string, url: string|null, language: string|null, headings: list<string>, ordinal: int, text: string, embed_text: string, aliases: list<string>}>
      */
-    public function records(int $index, Dirent $entry): array
+    public function records(Document $document): array
     {
         $archive = $this->zim->getArchiveKey();
         $language = $this->zim->getMetadata()['Language'] ?? null;
-        $url = $this->zim->getSourceUrl($index);
-        $aliases = $this->aliases ? $this->zim->getAliases($index) : [];
+        $aliases = $this->aliases ? $this->zim->getAliases($document->index) : [];
         $records = [];
-        foreach ($this->zim->getChunks($index, $this->maxChars, $this->overlapChars) as $chunk) {
+        foreach ($this->zim->getDocumentChunks($document, $this->maxChars, $this->overlapChars) as $chunk) {
             $records[] = [
                 'id' => $chunk->id,
                 'archive' => $archive,
-                'index' => $index,
-                'path' => $entry->path,
-                'title' => $entry->title,
-                'url' => $url,
-                'language' => $language,
+                'index' => $document->index,
+                'path' => $document->path,
+                'title' => $document->title,
+                'url' => $document->url,
+                'language' => $document->language ?? $language,
                 'headings' => $chunk->headings,
                 'ordinal' => $chunk->ordinal,
                 'text' => $chunk->text,
-                'embed_text' => $chunk->withContext($entry->title),
+                'embed_text' => $chunk->withContext($document->title),
                 'aliases' => $aliases,
             ];
         }
@@ -103,7 +104,7 @@ final class JsonlExporter
      * Prepares $file for resuming an interrupted export: drops a partial
      * last line and every line of the last article (it may be incomplete),
      * then returns the index of the article before it, which is complete;
-     * pass it to ZimArchive::articles(resumeAfter: ...) with the arguments
+     * pass it to ZimArchive::documents(resumeAfter: ...) with the arguments
      * of the original run and append to the file. Null when nothing
      * complete remains (start over); the file is truncated accordingly.
      */

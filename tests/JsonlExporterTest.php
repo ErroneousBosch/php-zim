@@ -93,9 +93,8 @@ final class JsonlExporterTest extends TestCase
             self::markTestSkipped('Sample ZIM file not present');
         }
         $zim = ZimArchive::open(self::ZIM);
-        $coriander = $zim->findEntry('Coriander', 'C');
-        self::assertNotNull($coriander);
-        $records = (new JsonlExporter($zim, 500))->records($coriander->index, $coriander);
+        $document = iterator_to_array($zim->documents(include: '~^Coriander$~'), false)[0];
+        $records = (new JsonlExporter($zim, 500))->records($document);
         self::assertGreaterThan(1, count($records));
         $first = $records[0];
         self::assertSame(
@@ -111,7 +110,7 @@ final class JsonlExporterTest extends TestCase
             self::assertSame($i, $record['ordinal']);
             self::assertLessThanOrEqual(500, mb_strlen($record['text']));
         }
-        self::assertSame([], (new JsonlExporter($zim, aliases: false))->records($coriander->index, $coriander)[0]['aliases']);
+        self::assertSame([], (new JsonlExporter($zim, aliases: false))->records($document)[0]['aliases']);
     }
 
     public function testCommandExportsAndResumesByteForByte(): void

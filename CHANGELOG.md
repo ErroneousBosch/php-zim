@@ -24,6 +24,16 @@ between minor versions).
   archive, path, title, url, language, headings, text, embed_text,
   aliases), with crash-safe `--resume` and `--shard K/N`. Registered as a
   Composer binary. PHPStan now also checks the script.
+- `documents()` and per-scraper readers: text documents (`Document`)
+  from archives whose content is not HTML articles: freeCodeCamp lessons
+  (fcc2zim), YouTube videos with subtitle transcripts by chapter
+  (youtube2zim), TED talks with transcripts (ted2zim) and Gutenberg books
+  (papers2zim, with a cleaning profile that drops the licence
+  boilerplate). Other archives yield their articles, with the same chunk
+  ids as `getChunks()`. `getDocumentChunks()`, `entriesWithPrefix()`,
+  `DocumentReader`, `Vtt` and `Languages` support them. `zim2jsonl` and
+  `JsonlExporter` now export documents (`--language` for transcripts);
+  the record's `language` is the transcript's where one was used.
 - `getAliases()`: alternate titles from redirects (chains followed,
   case-only variants dropped; none for sotoki).
 - `getLinks()`: outbound article links from the main content, resolved

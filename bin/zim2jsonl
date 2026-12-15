@@ -16,8 +16,10 @@ require $GLOBALS['_composer_autoload_path'] ?? __DIR__ . '/../vendor/autoload.ph
 const USAGE = <<<'TXT'
     Usage: zim2jsonl ARCHIVE.zim [options]
 
-    Writes one JSON object per chunk of every article (id, archive, index,
+    Writes one JSON object per chunk of every document (id, archive, index,
     path, title, url, language, headings, ordinal, text, embed_text, aliases).
+    Documents are the archive's articles, or for fcc2zim, youtube2zim,
+    ted2zim and papers2zim archives, its lessons, videos, talks or books.
 
       -o, --output FILE     write to FILE instead of standard output
           --resume          continue an interrupted export into --output FILE
@@ -28,6 +30,10 @@ const USAGE = <<<'TXT'
           --shard K/N       export shard K of N (0-based; split by cluster)
           --all             every HTML article: no front-article or
                             per-scraper content filtering, stubs kept
+                            (no effect on per-scraper readers)
+          --language CODE   preferred transcript language (youtube2zim,
+                            ted2zim), e.g. en or fra; default: the
+                            archive's language, then English
           --no-aliases      leave aliases empty (skips the redirect index)
           --limit N         stop after N articles (for trying things out)
           --quiet           no progress on standard error
@@ -88,7 +94,7 @@ function parseArgs(array $args, array $valued, array $flags, array $short): arra
 $argv = is_array($_SERVER['argv'] ?? null) ? array_values(array_filter($_SERVER['argv'], 'is_string')) : [];
 [$options, $arguments] = parseArgs(
     array_slice($argv, 1),
-    ['output', 'max-chars', 'overlap', 'include', 'exclude', 'shard', 'limit'],
+    ['output', 'max-chars', 'overlap', 'include', 'exclude', 'shard', 'limit', 'language'],
     ['resume', 'all', 'no-aliases', 'quiet', 'help'],
     ['o' => 'output', 'h' => 'help'],
 );
@@ -138,25 +144,25 @@ try {
     if ($resume && is_file((string) $output)) {
         $resumeAfter = JsonlExporter::resumePoint((string) $output);
     }
-    $articles = $zim->articles(
-        frontOnly: !$all,
+    $documents = $zim->documents(
         clusterOrder: true,
         include: $string('include'),
         exclude: $string('exclude'),
-        contentOnly: !$all,
+        all: $all,
         resumeAfter: $resumeAfter,
         shard: $shard,
         shards: $shards,
+        language: $string('language'),
     );
     if ($limit > 0) {
-        $articles = (static function (\Generator $articles, int $limit): \Generator {
-            foreach ($articles as $index => $entry) {
-                yield $index => $entry;
+        $documents = (static function (\Generator $documents, int $limit): \Generator {
+            foreach ($documents as $index => $document) {
+                yield $index => $document;
                 if (--$limit === 0) {
                     return;
                 }
             }
-        })($articles, $limit);
+        })($documents, $limit);
     }
 
     $out = $output === null ? STDOUT : fopen($output, $resume ? 'ab' : 'wb');
@@ -175,7 +181,7 @@ try {
         fwrite(STDERR, "resuming after entry $resumeAfter\n");
     }
     $done = $exporter->export(
-        $articles,
+        $documents,
         $out,
         $quiet ? null : static function (int $articles, int $chunks, int $last) use ($report): void {
             if ($articles % 500 === 0) {

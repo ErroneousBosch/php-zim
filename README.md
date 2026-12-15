@@ -45,6 +45,13 @@ foreach ($zim->articles(frontOnly: true, clusterOrder: true, contentOnly: true) 
     $markdown = $zim->getMarkdown($index);
 }
 
+// documents: articles, or a scraper's real content where it is not HTML
+// (freeCodeCamp lessons, YouTube and TED transcripts, Gutenberg books)
+foreach ($zim->documents(clusterOrder: true, language: 'en') as $index => $document) {
+    $document->title;  // also ->path, ->html (fragment), ->url, ->language
+    $chunks = $zim->getDocumentChunks($document, maxChars: 2000);
+}
+
 // worker 2 of 4, resuming after the last article it finished
 foreach ($zim->articles(clusterOrder: true, contentOnly: true, shard: 2, shards: 4, resumeAfter: $saved) as $index => $entry) {
     // ... process, then save $index
@@ -101,15 +108,16 @@ vendor/bin/zim2jsonl archive.zim -o part-0.jsonl --shard 0/4   # one of 4 worker
 ```
 
 Embed `embed_text` (the chunk with its title and heading trail) and store
-the rest as payload, keyed by `id`. The defaults are the RAG settings
-(`frontOnly`, `contentOnly`, `clusterOrder`); `--all` drops the filtering,
-and `--max-chars`, `--overlap`, `--include`, `--exclude`, `--no-aliases`
-and `--limit` adjust the rest (`--help` lists them). Each article's lines
+the rest as payload, keyed by `id`. It exports `documents()`, so
+freeCodeCamp, YouTube, TED and Gutenberg archives give their lessons,
+videos, talks and books; `--language CODE` picks the transcript language.
+For HTML archives the defaults are the RAG settings (`frontOnly`,
+`contentOnly`, `clusterOrder`); `--all` drops the filtering, and
+`--max-chars`, `--overlap`, `--include`, `--exclude`, `--no-aliases` and
+`--limit` adjust the rest (`--help` lists them). Each article's lines
 are written at once, and `--resume` trims an interrupted file back to its
 last complete article and continues after it: the result is byte-identical
 to an uninterrupted run. About 2,400 articles/s on DIY StackExchange.
-Archives whose text is not in HTML (freeCodeCamp, YouTube, Gutenberg)
-export almost nothing yet.
 
 ## Notes
 
@@ -133,7 +141,8 @@ export almost nothing yet.
   and index pages: 92,847 of 165,653 front articles remain on DIY
   StackExchange) and skips meta-refresh stub pages (mwoffliner soft
   redirects, and the forwarding shells of JavaScript-app scrapers such as
-  freeCodeCamp, YouTube and Gutenberg, whose text is not in HTML).
+  freeCodeCamp, YouTube and Gutenberg, whose text is not in HTML; read
+  those with `documents()`).
   `resumeAfter: $lastIndex` continues an interrupted run right after the
   last finished article, in either order; `shard: $k, shards: $n` splits a
   run between processes by cluster (cluster number modulo n), so no two
@@ -174,6 +183,23 @@ export almost nothing yet.
   ids you have not stored and delete stored ids for that path that are
   gone. UUIDs suit every vector store, including those that accept only
   UUIDs or integers (Qdrant).
+- `documents()` yields `Document` objects (index, path, title, HTML
+  fragment, url, language). Archives from scrapers with a reader in
+  `DocumentReaders` are read from their real content, the rest are
+  `articles(frontOnly, contentOnly)` with `getCleanHtml()` and
+  `getSourceUrl()` (`all: true` drops those filters), so for HTML archives
+  `getDocumentChunks()` gives the same chunks and ids as `getChunks()`.
+  `include`/`exclude`, `resumeAfter` and `shard`/`shards` work as in
+  `articles()`. Readers: **fcc2zim** (lesson Markdown: description,
+  instructions, transcript and explanation; no hints, tests or solutions),
+  **youtube2zim** (title, description and the subtitle transcript split by
+  chapter, or the chapter list without subtitles; YouTube URL),
+  **ted2zim** (speaker, description and transcript) and **papers2zim**
+  (Gutenberg books with author and gutenberg.org URL, without the licence
+  boilerplate). Transcript languages follow `language`, then the archive's
+  `Language` metadata, then English; `Document::$language` reports the one
+  used. A reader is a `DocumentReader`; `entriesWithPrefix()` lists entries
+  under a path prefix.
 - `getSourceUrl()` gives the original web address for citations: the
   page's `<link rel="canonical">`/`og:url` (mwoffliner writes one for every
   article), else `https://<site>/<path>` for sotoki (site from `Name`) and
