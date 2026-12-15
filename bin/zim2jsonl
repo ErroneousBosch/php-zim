@@ -35,6 +35,7 @@ const USAGE = <<<'TXT'
                             ted2zim), e.g. en or fra; default: the
                             archive's language, then English
           --no-aliases      leave aliases empty (skips the redirect index)
+          --no-images       leave out image alt text ("[Image: ...]")
           --limit N         stop after N articles (for trying things out)
           --quiet           no progress on standard error
       -h, --help            this help
@@ -95,7 +96,7 @@ $argv = is_array($_SERVER['argv'] ?? null) ? array_values(array_filter($_SERVER[
 [$options, $arguments] = parseArgs(
     array_slice($argv, 1),
     ['output', 'max-chars', 'overlap', 'include', 'exclude', 'shard', 'limit', 'language'],
-    ['resume', 'all', 'no-aliases', 'quiet', 'help'],
+    ['resume', 'all', 'no-aliases', 'no-images', 'quiet', 'help'],
     ['o' => 'output', 'h' => 'help'],
 );
 if (isset($options['help'])) {
@@ -169,7 +170,7 @@ try {
     if ($out === false) {
         fail("cannot open $output for writing", 1);
     }
-    $exporter = new JsonlExporter($zim, $maxChars, $overlap, aliases: !isset($options['no-aliases']));
+    $exporter = new JsonlExporter($zim, $maxChars, $overlap, aliases: !isset($options['no-aliases']), images: !isset($options['no-images']));
     $started = microtime(true);
     // redraw one line on a terminal; one line per update in logs
     [$lead, $tail] = stream_isatty(STDERR) ? ["\r", ' '] : ['', "\n"];

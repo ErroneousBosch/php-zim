@@ -192,4 +192,17 @@ final class ChunkerTest extends TestCase
         }
         self::assertGreaterThan(700, $checked);
     }
+
+    public function testImagesWithInformativeAltTextBecomeText(): void
+    {
+        $html = '<h2>Wiring</h2><figure><a href="x"><img alt="wiring diagram" width="600" height="400"></a>'
+            . '<figcaption>Before</figcaption></figure><p>Text <img alt="Image"> here.</p>';
+        $chunks = Chunker::chunk($html);
+        self::assertCount(1, $chunks);
+        self::assertSame("[Image: wiring diagram]\n\nBefore\n\nText here.", $chunks[0]->text);
+        self::assertSame(['Wiring'], $chunks[0]->headings);
+        $without = Chunker::chunk($html, images: false);
+        self::assertSame("Before\n\nText here.", $without[0]->text);
+        self::assertNotSame($chunks[0]->id, $without[0]->id);
+    }
 }

@@ -59,7 +59,7 @@ foreach ($zim->articles(clusterOrder: true, contentOnly: true, shard: 2, shards:
 
 $html = $zim->getContent($index);  // resolves redirects
 $md = $zim->getMarkdown($index);   // same content converted to Markdown
-$text = $zim->getText($index);     // main content only, as plain text
+$text = $zim->getText($index);     // main content only, as plain text, images as "[Image: <alt>]"
 $md = $zim->getMarkdown($index, clean: true);  // main content only, as Markdown
 $html = $zim->getCleanHtml($index);  // main content only, as an HTML fragment
 
@@ -85,6 +85,7 @@ $zim->extract('./out', redirects: false);  // content only
 
 $refs = $zim->getReferences($index);             // images/CSS/scripts/media it references
 $imgs = $zim->getReferences($index, ['image']);  // filter by type or extension ('.png' works too)
+$imgs[0]['alt'];      // 'Tree trunk from a birds-eye view'; ['caption'] => 'Tree trunk'
 
 $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 ```
@@ -113,8 +114,8 @@ freeCodeCamp, YouTube, TED and Gutenberg archives give their lessons,
 videos, talks and books; `--language CODE` picks the transcript language.
 For HTML archives the defaults are the RAG settings (`frontOnly`,
 `contentOnly`, `clusterOrder`); `--all` drops the filtering, and
-`--max-chars`, `--overlap`, `--include`, `--exclude`, `--no-aliases` and
-`--limit` adjust the rest (`--help` lists them). Each article's lines
+`--max-chars`, `--overlap`, `--include`, `--exclude`, `--no-aliases`,
+`--no-images` and `--limit` adjust the rest (`--help` lists them). Each article's lines
 are written at once, and `--resume` trims an interrupted file back to its
 last complete article and continues after it: the result is byte-identical
 to an uninterrupted run. About 2,400 articles/s on DIY StackExchange.
@@ -177,6 +178,17 @@ to an uninterrupted run. About 2,400 articles/s on DIY StackExchange.
   containers. `overlapChars` repeats the previous chunk's tail, from a
   sentence boundary where possible; chunks never exceed `maxChars`. Short
   sections give short chunks.
+- Image alt text is part of the text (`getText()`, `getChunks()`,
+  `getDocumentChunks()`, `Chunker`, `HtmlCleaner::toText()`; `images:
+  false` leaves it out) as `[Image: <alt>]` where it describes the image
+  (`HtmlCleaner::imageText()`). Placeholders ("enter image description
+  here", "image"), file names, alt texts under three letters, icons
+  (both sides at most 48 px), presentational images and alt text the
+  figure caption already contains are skipped; captions themselves are
+  ordinary text. On the samples: 16 of 526 wikiciv images (most are empty
+  or a Wikipedia link icon), about 40% of DIY StackExchange images (half
+  carry the uploader's placeholder). `getReferences()` gives every image's
+  raw `alt` and `caption`, e.g. for multimodal embedding.
 - Chunk ids are version-5 UUIDs of the archive key, the entry path, the
   heading trail and the chunk text, so an unchanged chunk keeps its id when
   the rest of its article changes. To re-index a changed article, embed the

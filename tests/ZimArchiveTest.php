@@ -411,6 +411,26 @@ final class ZimArchiveTest extends TestCase
         self::assertLessThan(strlen($zim->getMarkdown($index)), strlen($markdown));
     }
 
+    public function testImageAltTextAndCaptions(): void
+    {
+        $zim = self::zim();
+        $biomass = $zim->findEntry('Biomass', 'C');
+        self::assertNotNull($biomass);
+        $images = $zim->getReferences($biomass->index, ['image']);
+        $first = $images[0];
+        self::assertSame('Tree trunk from a birds-eye view', $first['alt']);
+        self::assertSame('Tree trunk', $first['caption']);
+        $logo = array_values(array_filter($images, static fn (array $r): bool => $r['alt'] === 'Wikipedia logo'));
+        self::assertNotSame([], $logo);
+        self::assertNull($logo[0]['caption']);
+
+        $text = $zim->getText($biomass->index);
+        self::assertStringStartsWith("[Image: Tree trunk from a birds-eye view]\n\nTree trunk\n\n", $text);
+        self::assertStringNotContainsString('Wikipedia logo', $text);
+        self::assertStringNotContainsString('[Image:', $zim->getText($biomass->index, images: false));
+        self::assertStringContainsString('[Image: Tree trunk', $zim->getChunks($biomass->index)[0]->text);
+    }
+
     public function testGetReferences(): void
     {
         $refs = self::zim()->getReferences(0);
@@ -442,6 +462,13 @@ final class ZimArchiveTest extends TestCase
             self::assertNotSame([], $css);
             foreach ($css as $ref) {
                 self::assertSame('css', $ref['extension']);
+            }
+        }
+
+        // alt text and captions come with <img> references only
+        foreach ($refs as $ref) {
+            if ($ref['type'] !== 'image') {
+                self::assertNull($ref['alt']);
             }
         }
 
