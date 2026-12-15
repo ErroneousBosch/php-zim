@@ -22,6 +22,10 @@ between minor versions).
   and no meta-refresh stub pages).
 - `getAliases()`: alternate titles from redirects (chains followed,
   case-only variants dropped; none for sotoki).
+- `getLinks()`: outbound article links from the main content, resolved
+  through redirects, with sotoki's `//:None/` links and same-site absolute
+  URLs mapped back to entries. Directory references (`./`) now also match
+  entries stored with a trailing slash.
 - `articles()` resume and sharding: `resumeAfter` continues after the last
   finished article in either order; `shard`/`shards` split a run between
   processes by cluster.

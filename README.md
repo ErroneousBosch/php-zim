@@ -66,6 +66,7 @@ $zim->getArchiveKey();          // 'wikiciv_en_all/maxi' (Name/Flavour; stable a
 $zim->getContentHash($index);   // xxh128 of the raw content
 $zim->getSourceUrl($index);     // 'https://wikiciv.org/index.php/Water', or null
 $zim->getAliases($index);       // ['Cilantro'] for Coriander: titles of redirects to it
+$zim->getLinks($index);         // outbound <a href> links in the main content, resolved to entries
 
 // re-index after a new release: only touch what changed
 $new = OpenZim\ZimArchive::open('wikiciv_en_all_maxi_2026-12.zim');
@@ -155,6 +156,14 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   metadata. The first call builds a sorted index (8 bytes per redirect;
   ~26 µs per redirect to build). Scrapers in `ALIASLESS_SCRAPERS` (sotoki,
   whose redirects are unnamed `a/<id>` shortcuts) return none.
+- `getLinks()` lists an article's outbound `<a href>` links with anchor
+  text, resolved like `getReferences()` and followed through redirects to
+  the final entry (one item per target; external links have `index` null).
+  By default only the main content counts (`getCleanHtml()`), so navigation
+  and reference lists do not; `clean: false` scans the whole page. Absolute
+  links to the archive's own site map back to entries (sotoki, zimit), and
+  sotoki's `//:None/...` internal links (a sotoki 3.x quirk) are read as
+  relative.
 - `diff()` walks both archives' `articles()` in path order side by side
   (constant memory; ~7 s for 165k articles) and compares raw content. A
   scraper template change can mark most articles changed; content-derived

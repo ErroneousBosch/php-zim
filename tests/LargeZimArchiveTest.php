@@ -142,6 +142,22 @@ final class LargeZimArchiveTest extends TestCase
         self::assertSame([], self::zim()->getAliases($question->index));
     }
 
+    public function testLinksBetweenQuestions(): void
+    {
+        $zim = self::zim();
+        $source = $zim->findEntry('questions/263/are-tankless-water-heaters-worth-it-in-cold-climates', 'C');
+        self::assertNotNull($source);
+        // sotoki writes internal links as "//:None/../../questions/61/..."
+        $links = array_values(array_filter(
+            $zim->getLinks($source->index),
+            fn ($l) => str_starts_with($l['href'], '//:None/../../questions/61/'),
+        ));
+        self::assertCount(1, $links);
+        self::assertSame('questions/61/which-water-heater-types-do-you-recommend', $links[0]['path']);
+        self::assertSame('Which water heater types do you recommend?', $links[0]['title']);
+        self::assertSame('#75', $links[0]['fragment']);
+    }
+
     public function testMainEntryContent(): void
     {
         $main = self::zim()->getMainEntry();

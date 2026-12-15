@@ -759,6 +759,124 @@ final class ZimArchive
         return $packed;
     }
 
+    /**
+     * The entry's outbound <a href> links, for link graphs (GraphRAG,
+     * neighbour expansion, link-count weighting). With $clean (the default)
+     * only links in the main content count (getCleanHtml(): no navigation,
+     * navboxes, footers or reference lists); false scans the whole page.
+     *
+     * Internal links resolve like getReferences() (relative to the entry's
+     * directory, retried percent-decoded) and redirects are followed, so
+     * 'index' is the final entry. External http(s) links have index null.
+     * Links to a fragment of the page itself, and mailto:, javascript: and
+     * similar, are skipped. One item per target (first occurrence wins):
+     *
+     * ['href' => as written, 'index' => final entry index or null, 'path' =>
+     * its path or null, 'title' => its title or null, 'text' => anchor
+     * text, 'fragment' => '#...' or '']
+     *
+     * @return list<array{href: string, index: int|null, path: string|null, title: string|null, text: string, fragment: string}>
+     */
+    public function getLinks(int $index, bool $clean = true): array
+    {
+        $entry = $this->getEntry($index);
+        if ($entry->isRedirect) {
+            $entry = $this->followRedirects($entry);
+        }
+        if (!in_array($entry->mimeType, self::HTML_MIMES, true)
+            || $entry->clusterNum === null || $entry->blobNum === null) {
+            return [];
+        }
+        $html = $clean
+            ? HtmlCleaner::clean($this->getBlob($entry->clusterNum, $entry->blobNum), $this->getMetadata()['Scraper'] ?? '')
+            : $this->getBlob($entry->clusterNum, $entry->blobNum);
+        $doc = \Dom\HTMLDocument::createFromString('<!DOCTYPE html><body>' . $html, LIBXML_NOERROR, 'UTF-8');
+
+        $slash = strrpos($entry->path, '/');
+        $base = $slash === false ? '' : substr($entry->path, 0, $slash);
+        $links = [];
+        $seen = [];
+        foreach ($doc->querySelectorAll('a[href]') as $anchor) {
+            $href = trim((string) $anchor->getAttribute('href'));
+            if ($href === '' || $href[0] === '#') {
+                continue;
+            }
+            $hash = strpos($href, '#');
+            $fragment = $hash === false ? '' : substr($href, $hash);
+            $text = trim(preg_replace('/\s+/u', ' ', (string) $anchor->textContent) ?? '');
+
+            // sotoki 3.x writes internal links as "//:None/../../questions/1/x" (a
+            // None host): the rest is an ordinary relative link
+            $relative = str_starts_with($href, '//:None/') ? substr($href, 8) : $href;
+            $absolute = preg_match('#^([a-z][a-z0-9+.-]*:|//)#i', $relative) === 1;
+            if ($absolute && preg_match('#^(https?:)?//#i', $relative) !== 1) {
+                continue; // mailto:, javascript:, tel:, data:, ...
+            }
+            $path = $absolute ? $this->sameSitePath($relative) : self::resolveReferencePath($base, $relative);
+            if ($path === null) {
+                if (!$absolute) {
+                    continue;
+                }
+                $target = null;
+                $key = 'u' . ($hash === false ? $href : substr($href, 0, $hash));
+            } else {
+                $target = $this->findResolvedPath($path, $entry->namespace);
+                if ($target !== null && $target->isRedirect) {
+                    try {
+                        $target = $this->followRedirects($target);
+                    } catch (\RuntimeException) {
+                        $target = null;
+                    }
+                }
+                if ($target !== null && $target->index === $entry->index) {
+                    continue; // the page itself, e.g. with a query string
+                }
+                $key = $target === null ? ($absolute ? 'u' : 'p') . $path : "i{$target->index}";
+            }
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $links[] = [
+                'href' => $href,
+                'index' => $target?->index,
+                'path' => $target?->path,
+                'title' => $target?->title,
+                'text' => $text,
+                'fragment' => $fragment,
+            ];
+        }
+        return $links;
+    }
+
+    /**
+     * The archive path an absolute URL to the archive's own site would have,
+     * or null: sotoki (site from Name, e.g. diy.stackexchange.com) maps
+     * https://<site>/<path> to <path>; zimit maps https://<host>/<path> to
+     * <host>/<path>. Whether that entry exists is the caller's question.
+     */
+    private function sameSitePath(string $url): ?string
+    {
+        // sotoki also writes "http://<site>:None/..."
+        $url = preg_replace('#^((?:https?:)?//[^/:?\#]+):None(?=[/?\#]|$)#i', '$1', $url) ?? $url;
+        $parts = parse_url(str_starts_with($url, '//') ? "https:$url" : $url);
+        if ($parts === false || !isset($parts['host'])) {
+            return null;
+        }
+        $host = strtolower($parts['host']);
+        $path = ltrim($parts['path'] ?? '', '/');
+        $metadata = $this->getMetadata();
+        $scraper = strtolower($metadata['Scraper'] ?? '');
+        if (str_starts_with($scraper, 'sotoki')) {
+            $site = strtolower((string) strstr($metadata['Name'] ?? '', '_', true));
+            return $site !== '' && ($host === $site || $host === "www.$site") && $path !== '' ? $path : null;
+        }
+        if (str_contains($scraper, 'warc2zim') || str_contains($scraper, 'zimit')) {
+            return "$host/$path" . (isset($parts['query']) ? '?' . $parts['query'] : '');
+        }
+        return null;
+    }
+
     /** MIME types whose content getReferences() scans for resource references. */
     private const HTML_MIMES = ['text/html', 'application/xhtml+xml'];
 
@@ -806,16 +924,7 @@ final class ZimArchive
         $seen = [];
         foreach ($this->scanReferences($html) as $reference) {
             $path = self::resolveReferencePath($base, $reference);
-            $target = $path === null ? null : $this->findEntry($path, $entry->namespace);
-            if ($target === null && $path !== null) {
-                // writers disagree on encoding: references may be percent-encoded
-                // (even doubly) while entry paths are stored literally, or the
-                // other way round — retry once decoded.
-                $decoded = urldecode($path);
-                if ($decoded !== $path) {
-                    $target = $this->findEntry($decoded, $entry->namespace);
-                }
-            }
+            $target = $path === null ? null : $this->findResolvedPath($path, $entry->namespace);
             $key = $target === null ? "r$reference" : "i{$target->index}";
             if (isset($seen[$key])) {
                 continue;
@@ -1276,6 +1385,26 @@ final class ZimArchive
      * empty (pure #fragment) or external (scheme:// or protocol-relative)
      * references.
      */
+    /**
+     * The entry at a resolved reference path in $namespace. Writers disagree
+     * on encoding: references may be percent-encoded (even doubly) while
+     * entry paths are stored literally, or the other way round, so a miss is
+     * retried once decoded.
+     */
+    private function findResolvedPath(string $path, string $namespace): ?Dirent
+    {
+        $target = $this->findEntry($path, $namespace);
+        if ($target === null) {
+            $decoded = urldecode($path);
+            if ($decoded !== $path) {
+                $target = $this->findEntry($decoded, $namespace);
+            }
+        }
+        // a directory reference ("./", "../") resolves without its trailing
+        // slash, while zimit stores site roots as "host/"
+        return $target ?? $this->findEntry("$path/", $namespace);
+    }
+
     private static function resolveReferencePath(string $base, string $reference): ?string
     {
         $reference = preg_replace('/[?#].*$/', '', $reference) ?? $reference;

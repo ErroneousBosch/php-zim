@@ -312,6 +312,40 @@ final class ZimArchiveTest extends TestCase
         self::assertSame(['a/r3', 'q"<>'], $zim->getAliases($top->index));
     }
 
+    public function testLinks(): void
+    {
+        $zim = self::zim();
+        $water = $zim->findEntry('Water', 'C');
+        self::assertNotNull($water);
+        $links = $zim->getLinks($water->index);
+        $byPath = array_column(array_filter($links, fn ($l) => $l['index'] !== null), null, 'path');
+        self::assertSame(['Energy', 'energy'], [$byPath['Energy']['title'], $byPath['Energy']['text']]);
+        self::assertArrayHasKey('Ice', $byPath);
+        self::assertArrayHasKey('Snow', $byPath);
+        foreach ($links as $link) {
+            if ($link['index'] === null) {
+                self::assertMatchesRegularExpression('#^(https?:)?//#', $link['href']);
+            } else {
+                self::assertNotSame($water->index, $link['index']);
+                self::assertFalse($zim->getEntry($link['index'])->isRedirect);
+            }
+            self::assertStringStartsNotWith('#', $link['href']);
+        }
+        // one item per target
+        $targets = array_filter(array_column($links, 'index'));
+        self::assertSame(count($targets), count(array_unique($targets)));
+        // the whole page adds navigation links on top of the content's
+        $whole = $zim->getLinks($water->index, clean: false);
+        self::assertGreaterThan(count($links), count($whole));
+
+        // a link to a redirect resolves to the article
+        $activities = $zim->findEntry('Activities', 'C');
+        self::assertNotNull($activities);
+        $redirected = array_values(array_filter($zim->getLinks($activities->index), fn ($l) => $l['href'] === 'Simple_Machines'));
+        self::assertCount(1, $redirected);
+        self::assertSame('Simple_machines', $redirected[0]['path']);
+    }
+
     public function testArticleFilterRejectsBadPatternsUpFront(): void
     {
         $this->expectException(\InvalidArgumentException::class);
