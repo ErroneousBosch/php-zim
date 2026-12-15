@@ -19,6 +19,7 @@
         "phpstan/phpstan": "^2.4",
         "friendsofphp/php-cs-fixer": "^3.95"
     },
+    "bin": ["bin/zim2jsonl"],
     "autoload": {
         "psr-4": {
             "OpenZim\\": "src/"

@@ -82,6 +82,35 @@ $imgs = $zim->getReferences($index, ['image']);  // filter by type or extension 
 $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 ```
 
+## Command line: export chunks as JSON Lines
+
+`bin/zim2jsonl` (installed as `vendor/bin/zim2jsonl`) writes one JSON object
+per chunk, ready for an embedding pipeline in any language:
+
+```bash
+vendor/bin/zim2jsonl wikipedia_en_all_maxi.zim -o chunks.jsonl
+vendor/bin/zim2jsonl archive.zim -o chunks.jsonl --resume      # after a crash
+vendor/bin/zim2jsonl archive.zim -o part-0.jsonl --shard 0/4   # one of 4 workers
+```
+
+```json
+{"id":"08e6c9ec-ce1e-51ca-9ce1-427debd49a85","archive":"wikiciv_en_all/maxi","index":1,
+ "path":"Abacus","title":"Abacus","url":"https://wikiciv.org/index.php/Abacus","language":"eng",
+ "headings":[],"ordinal":0,"text":"An Abacus is a tool used for ...",
+ "embed_text":"Abacus\n\nAn Abacus is a tool used for ...","aliases":[]}
+```
+
+Embed `embed_text` (the chunk with its title and heading trail) and store
+the rest as payload, keyed by `id`. The defaults are the RAG settings
+(`frontOnly`, `contentOnly`, `clusterOrder`); `--all` drops the filtering,
+and `--max-chars`, `--overlap`, `--include`, `--exclude`, `--no-aliases`
+and `--limit` adjust the rest (`--help` lists them). Each article's lines
+are written at once, and `--resume` trims an interrupted file back to its
+last complete article and continues after it: the result is byte-identical
+to an uninterrupted run. About 2,400 articles/s on DIY StackExchange.
+Archives whose text is not in HTML (freeCodeCamp, YouTube, Gutenberg)
+export almost nothing yet.
+
 ## Notes
 
 - Entries live in namespaces; modern Kiwix archives use `C` for content

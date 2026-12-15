@@ -1,0 +1,203 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Exports a ZIM archive's articles as JSON Lines, one object per chunk,
+ * for embedding pipelines. See OpenZim\JsonlExporter for the fields.
+ */
+
+use OpenZim\JsonlExporter;
+use OpenZim\ZimArchive;
+
+require $GLOBALS['_composer_autoload_path'] ?? __DIR__ . '/../vendor/autoload.php';
+
+const USAGE = <<<'TXT'
+    Usage: zim2jsonl ARCHIVE.zim [options]
+
+    Writes one JSON object per chunk of every article (id, archive, index,
+    path, title, url, language, headings, ordinal, text, embed_text, aliases).
+
+      -o, --output FILE     write to FILE instead of standard output
+          --resume          continue an interrupted export into --output FILE
+          --max-chars N     chunk size budget in characters (default 2000)
+          --overlap N       characters repeated between chunks (default 0)
+          --include REGEX   only paths matching this PCRE pattern
+          --exclude REGEX   skip paths matching this PCRE pattern
+          --shard K/N       export shard K of N (0-based; split by cluster)
+          --all             every HTML article: no front-article or
+                            per-scraper content filtering, stubs kept
+          --no-aliases      leave aliases empty (skips the redirect index)
+          --limit N         stop after N articles (for trying things out)
+          --quiet           no progress on standard error
+      -h, --help            this help
+
+    TXT;
+
+/** @return never */
+function fail(string $message, int $code = 2): void
+{
+    fwrite(STDERR, "zim2jsonl: $message\n");
+    exit($code);
+}
+
+/**
+ * Parses options anywhere on the line (getopt() stops at the first
+ * argument): --name value, --name=value, -o value, flags; "--" ends options.
+ *
+ * @param list<string> $args
+ * @param list<string> $valued options that take a value
+ * @param list<string> $flags
+ * @param array<string, string> $short short name => long name
+ * @return array{array<string, string|true>, list<string>}
+ */
+function parseArgs(array $args, array $valued, array $flags, array $short): array
+{
+    $options = [];
+    $positional = [];
+    for ($i = 0; $i < count($args); $i++) {
+        $arg = $args[$i];
+        if ($arg === '--') {
+            array_push($positional, ...array_slice($args, $i + 1));
+            break;
+        }
+        if (preg_match('/^--([a-z-]+)(?:=(.*))?$/s', $arg, $m) === 1 || preg_match('/^-([a-z])$/', $arg, $m) === 1) {
+            $name = strlen($m[1]) === 1 ? ($short[$m[1]] ?? fail("unknown option $arg")) : $m[1];
+            if (isset($options[$name])) {
+                fail("--$name given more than once");
+            }
+            if (in_array($name, $flags, true)) {
+                if (isset($m[2])) {
+                    fail("--$name takes no value");
+                }
+                $options[$name] = true;
+            } elseif (in_array($name, $valued, true)) {
+                $value = $m[2] ?? ($args[++$i] ?? fail("--$name needs a value"));
+                $options[$name] = $value;
+            } else {
+                fail("unknown option $arg");
+            }
+            continue;
+        }
+        $positional[] = $arg;
+    }
+    return [$options, $positional];
+}
+
+$argv = is_array($_SERVER['argv'] ?? null) ? array_values(array_filter($_SERVER['argv'], 'is_string')) : [];
+[$options, $arguments] = parseArgs(
+    array_slice($argv, 1),
+    ['output', 'max-chars', 'overlap', 'include', 'exclude', 'shard', 'limit'],
+    ['resume', 'all', 'no-aliases', 'quiet', 'help'],
+    ['o' => 'output', 'h' => 'help'],
+);
+if (isset($options['help'])) {
+    echo USAGE;
+    exit(0);
+}
+if (count($arguments) !== 1) {
+    fwrite(STDERR, USAGE);
+    exit(2);
+}
+$file = $arguments[0];
+
+$int = static function (string $name, int $default, int $min) use ($options): int {
+    $value = $options[$name] ?? null;
+    if ($value === null) {
+        return $default;
+    }
+    if (!is_string($value) || preg_match('/^\d+$/', $value) !== 1 || (int) $value < $min) {
+        fail("--$name needs a whole number >= $min");
+    }
+    return (int) $value;
+};
+$string = static fn (string $name): ?string => is_string($options[$name] ?? null) ? $options[$name] : null;
+
+$output = $string('output');
+$resume = isset($options['resume']);
+$maxChars = $int('max-chars', 2000, 1);
+$overlap = $int('overlap', 0, 0);
+$limit = $int('limit', 0, 1);
+$all = isset($options['all']);
+$quiet = isset($options['quiet']);
+[$shard, $shards] = [0, 1];
+if (($spec = $string('shard')) !== null) {
+    if (preg_match('#^(\d+)/(\d+)$#', $spec, $m) !== 1 || (int) $m[1] >= (int) $m[2]) {
+        fail('--shard needs K/N with 0 <= K < N, e.g. 0/4');
+    }
+    [$shard, $shards] = [(int) $m[1], (int) $m[2]];
+}
+if ($resume && $output === null) {
+    fail('--resume needs --output FILE');
+}
+
+try {
+    $zim = ZimArchive::open($file);
+    $resumeAfter = null;
+    if ($resume && is_file((string) $output)) {
+        $resumeAfter = JsonlExporter::resumePoint((string) $output);
+    }
+    $articles = $zim->articles(
+        frontOnly: !$all,
+        clusterOrder: true,
+        include: $string('include'),
+        exclude: $string('exclude'),
+        contentOnly: !$all,
+        resumeAfter: $resumeAfter,
+        shard: $shard,
+        shards: $shards,
+    );
+    if ($limit > 0) {
+        $articles = (static function (\Generator $articles, int $limit): \Generator {
+            foreach ($articles as $index => $entry) {
+                yield $index => $entry;
+                if (--$limit === 0) {
+                    return;
+                }
+            }
+        })($articles, $limit);
+    }
+
+    $out = $output === null ? STDOUT : fopen($output, $resume ? 'ab' : 'wb');
+    if ($out === false) {
+        fail("cannot open $output for writing", 1);
+    }
+    $exporter = new JsonlExporter($zim, $maxChars, $overlap, aliases: !isset($options['no-aliases']));
+    $started = microtime(true);
+    // redraw one line on a terminal; one line per update in logs
+    [$lead, $tail] = stream_isatty(STDERR) ? ["\r", ' '] : ['', "\n"];
+    $report = static function (int $articles, int $chunks, int $last) use ($started, $lead, $tail): void {
+        $rate = $articles / max(microtime(true) - $started, 1e-9);
+        fwrite(STDERR, sprintf("%s%d articles, %d chunks, last index %d, %.0f articles/s%s", $lead, $articles, $chunks, $last, $rate, $tail));
+    };
+    if ($resumeAfter !== null && !$quiet) {
+        fwrite(STDERR, "resuming after entry $resumeAfter\n");
+    }
+    $done = $exporter->export(
+        $articles,
+        $out,
+        $quiet ? null : static function (int $articles, int $chunks, int $last) use ($report): void {
+            if ($articles % 500 === 0) {
+                $report($articles, $chunks, $last);
+            }
+        },
+    );
+    if (!$quiet) {
+        fwrite(STDERR, sprintf(
+            "%sdone: %d articles, %d chunks in %.1fs%s\n",
+            $lead,
+            $done['articles'],
+            $done['chunks'],
+            microtime(true) - $started,
+            $lead === '' ? '' : str_repeat(' ', 30),
+        ));
+    }
+    if ($out !== STDOUT) {
+        fclose($out);
+    }
+} catch (\InvalidArgumentException $e) {
+    fail($e->getMessage());
+} catch (\Throwable $e) {
+    fail($e->getMessage(), 1);
+}

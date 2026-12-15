@@ -20,6 +20,10 @@ between minor versions).
 - `articles()` filters: `include`/`exclude` path patterns and
   `contentOnly` (per-scraper content paths, e.g. sotoki questions only,
   and no meta-refresh stub pages).
+- `bin/zim2jsonl` and `JsonlExporter`: export chunks as JSON Lines (id,
+  archive, path, title, url, language, headings, text, embed_text,
+  aliases), with crash-safe `--resume` and `--shard K/N`. Registered as a
+  Composer binary. PHPStan now also checks the script.
 - `getAliases()`: alternate titles from redirects (chains followed,
   case-only variants dropped; none for sotoki).
 - `getLinks()`: outbound article links from the main content, resolved
