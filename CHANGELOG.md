@@ -7,6 +7,37 @@ between minor versions).
 
 ## [Unreleased]
 
+### Added
+
+- `getMetadata()`: the archive's text metadata from the M namespace
+  (Title, Name, Language, Date, Source, Scraper, ...), cached after the
+  first call; `getMetadataItem()` reads any single item, including binary
+  ones such as `Illustration_48x48@1`.
+- `articles()`: iterate HTML content articles only, keyed by entry index,
+  scanning just the content namespace. `frontOnly` keeps the front articles
+  listed in `X/listing/titleOrdered/v1` (e.g. drops paginated StackExchange
+  tag listings); `clusterOrder` yields in cluster order for bulk passes.
+- `articles()` filters: `include`/`exclude` path patterns and
+  `contentOnly` (per-scraper content paths, e.g. sotoki questions only,
+  and no meta-refresh stub pages).
+- Content cleaning for text extraction: `getCleanHtml()`, `getText()` and
+  `getMarkdown(clean: true)` keep an article's main content, with profiles
+  chosen from the Scraper metadata (mwoffliner, sotoki, generic). The
+  `HtmlCleaner` class is usable on its own.
+- `getChunks()` / `Chunker`: heading-aware chunking of cleaned content
+  into `Chunk` objects (text, ordinal, heading trail, `withContext()`),
+  sized in characters with optional overlap.
+- Re-indexing support: content-derived chunk ids (`Chunk::$id`, UUID v5),
+  `getArchiveKey()` (Name/Flavour, stable across releases),
+  `getContentHash()` (xxh128) and `diff()` (added/removed/changed
+  articles between two releases, constant memory).
+- `getSourceUrl()` / `SourceUrl`: an entry's original URL for citations
+  (canonical link, sotoki site + path, zimit host path), null when unknown.
+- sotoki cleaning labels the question and answers as h1 and demotes
+  headings inside posts, so they stay under their answer.
+- `ext-dom` is now a declared requirement (previously pulled in only by
+  league/html-to-markdown).
+
 ## [0.1.0] - 2026-12-14
 
 First release: a pure-PHP OpenZIM reader with zimcheck/zimdump-style

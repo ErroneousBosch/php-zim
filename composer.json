@@ -6,6 +6,7 @@
     "require": {
         "php": ">=8.4",
         "ext-zlib": "*",
+        "ext-dom": "*",
         "symfony/process": "^7.4 || ^8.0",
         "league/html-to-markdown": "^5.2"
     },

@@ -32,13 +32,40 @@ $zim = OpenZim\ZimArchive::open('archive.zim');
 $zim->getUuid();        // archive UUID
 $zim->getEntryCount();  // directory entries
 $zim->getMainEntry();   // main entry (Dirent)
+$zim->getMetadata();    // ['Title' => ..., 'Name' => ..., 'Language' => ..., ...]
+$zim->getMetadataItem('Illustration_48x48@1');  // any single item, binary included
 
 foreach ($zim->entries() as $entry) {
     echo $entry->namespace, '/', $entry->path, ' -> ', $entry->title, "\n";
 }
 
+// HTML articles only (no redirects, resources or metadata), keyed by index;
+// contentOnly also drops non-content pages (StackExchange user profiles, ...)
+foreach ($zim->articles(frontOnly: true, clusterOrder: true, contentOnly: true) as $index => $entry) {
+    $markdown = $zim->getMarkdown($index);
+}
+
 $html = $zim->getContent($index);  // resolves redirects
 $md = $zim->getMarkdown($index);   // same content converted to Markdown
+$text = $zim->getText($index);     // main content only, as plain text
+$md = $zim->getMarkdown($index, clean: true);  // main content only, as Markdown
+$html = $zim->getCleanHtml($index);  // main content only, as an HTML fragment
+
+foreach ($zim->getChunks($index, maxChars: 2000, overlapChars: 200) as $chunk) {
+    $chunk->headings;                  // ['History', 'Early period']
+    $chunk->withContext($entry->title);  // "Water › History › Early period\n\n<text>"
+    $chunk->id;                        // content-derived UUID (v5)
+}
+
+$zim->getArchiveKey();          // 'wikiciv_en_all/maxi' (Name/Flavour; stable across releases)
+$zim->getContentHash($index);   // xxh128 of the raw content
+$zim->getSourceUrl($index);     // 'https://wikiciv.org/index.php/Water', or null
+
+// re-index after a new release: only touch what changed
+$new = OpenZim\ZimArchive::open('wikiciv_en_all_maxi_2026-12.zim');
+foreach ($new->diff(OpenZim\ZimArchive::open('wikiciv_en_all_maxi_2026-11.zim')) as $change) {
+    // $change: ['change' => 'added'|'removed'|'changed', 'path' => ..., 'index' => ..., 'oldIndex' => ...]
+}
 $zim->extract('./out');           // zimdump-identical dump, redirects as HTML pages
 $zim->extract('./out', redirects: false);  // content only
 
@@ -60,6 +87,17 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 - `validate(true)` also runs the `zimcheck` CLI when installed and merges its
   findings in as `zimcheck.*` entries; without the tool only the built-in
   checks run. See [zim-tools versions](#zim-tools-versions).
+- `articles()` yields non-redirect HTML entries from the content namespace
+  (`C`, or `A` before format 6.1). `frontOnly` keeps those listed in
+  `X/listing/titleOrdered/v1`; archives without that listing (format 5)
+  yield every article. `clusterOrder` reads each cluster at most once.
+  `include`/`exclude` take PCRE patterns matched against the path.
+  `contentOnly` keeps a scraper's content paths (`ZimArchive::CONTENT_PATHS`;
+  sotoki: `questions/<id>/` only, which drops user profiles, tag listings
+  and index pages: 92,847 of 165,653 front articles remain on DIY
+  StackExchange) and skips meta-refresh stub pages (mwoffliner soft
+  redirects, and the forwarding shells of JavaScript-app scrapers such as
+  freeCodeCamp, YouTube and Gutenberg, whose text is not in HTML).
 - The title index is not parsed (many writers omit it); `findEntry()`
   binary-searches the path-sorted directory pointer list instead, and
   `validate()` reports archives that break that order (`path-order`).
@@ -68,6 +106,43 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 - `getMarkdown()` runs `league/html-to-markdown` with `strip_tags` enabled so
   div/span scaffolding in ZIM articles does not survive; it needs ext-dom and
   ext-xml (pulled in by the dependency itself).
+- Cleaning (`getCleanHtml()`, `getText()`, `getMarkdown(clean: true)`)
+  keeps an article's main content and picks a profile from the `Scraper`
+  metadata: **mwoffliner** keeps the parser output without reference lists,
+  citation markers, edit links, navboxes, tables of contents or the ZIM
+  footer (infoboxes stay); **sotoki** rebuilds question pages as the
+  question plus each answer under an `Answer (score N, accepted)` heading,
+  without votes, user cards or comments; **anything else** keeps the first
+  `main`/`article`/`[role=main]` element (or the body) without navigation,
+  headers, footers and asides. The page title is not included; use the
+  entry's `title`. `getText()` keeps `<pre>` formatting and puts table
+  cells on tab-separated lines. Uses PHP 8.4's `Dom\HTMLDocument` (HTML5
+  parser), always reading content as UTF-8.
+- `getChunks()` splits the cleaned content for embedding (`Chunker`, also
+  usable on its own). Headings define sections and a chunk never spans two;
+  paragraphs, lists, tables and code are packed up to `maxChars`
+  characters (not tokens) and split only when one block alone is too long
+  (at lines, then sentences, then words). Layout tables are read as
+  containers. `overlapChars` repeats the previous chunk's tail, from a
+  sentence boundary where possible; chunks never exceed `maxChars`. Short
+  sections give short chunks.
+- Chunk ids are version-5 UUIDs of the archive key, the entry path, the
+  heading trail and the chunk text, so an unchanged chunk keeps its id when
+  the rest of its article changes. To re-index a changed article, embed the
+  ids you have not stored and delete stored ids for that path that are
+  gone. UUIDs suit every vector store, including those that accept only
+  UUIDs or integers (Qdrant).
+- `getSourceUrl()` gives the original web address for citations: the
+  page's `<link rel="canonical">`/`og:url` (mwoffliner writes one for every
+  article), else `https://<site>/<path>` for sotoki (site from `Name`) and
+  `https://<path>` for zimit (path starts with the host). Other scrapers
+  return null rather than a guess. `SourceUrl::guess()` works without an
+  archive.
+- `diff()` walks both archives' `articles()` in path order side by side
+  (constant memory; ~7 s for 165k articles) and compares raw content. A
+  scraper template change can mark most articles changed; content-derived
+  chunk ids still limit re-embedding to text that changed (88% of chunks
+  kept their id between the installgentoo maxi and nopic builds).
 - `getReferences()` scans resource-bearing tags (`img`, `link`, `script`,
   `source`, `video`, `audio`, `embed`, `object`, `track`, `iframe`, inline
   CSS `url()`), resolves internal references relative to the entry's

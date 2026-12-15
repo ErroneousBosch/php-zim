@@ -42,6 +42,8 @@ final class ZimArchive
     /** @var Header */
     private array $header;
     private ?HtmlConverter $htmlConverter = null;
+    /** @var array<string, string>|null */
+    private ?array $metadata = null;
     /** @var string[] */
     private array $mimeTypes = [];
     /** Readable directory pointers (articleCount, capped by the file size). */
@@ -165,6 +167,205 @@ final class ZimArchive
         return null;
     }
 
+    /**
+     * Archive metadata from the M namespace (Title, Name, Language, Date,
+     * Creator, Publisher, Source, Description, Flavour, Tags, Scraper, ...),
+     * keyed by name in path order. Only text items are included; binary ones
+     * such as Illustration_48x48@1 are available through getMetadataItem().
+     * Read once, then cached.
+     *
+     * @return array<string, string>
+     */
+    public function getMetadata(): array
+    {
+        if ($this->metadata !== null) {
+            return $this->metadata;
+        }
+        $metadata = [];
+        for ($index = $this->lowerBound('M'); $index < $this->entryCount; $index++) {
+            $entry = $this->getEntry($index);
+            if ($entry->namespace !== 'M') {
+                break;
+            }
+            $target = $entry->isRedirect ? $this->followRedirects($entry) : $entry;
+            if ($target->clusterNum !== null && $target->blobNum !== null
+                && str_starts_with($target->mimeType, 'text/')) {
+                $metadata[$entry->path] = $this->getBlob($target->clusterNum, $target->blobNum);
+            }
+        }
+        return $this->metadata = $metadata;
+    }
+
+    /**
+     * One metadata item's raw content, text or binary (e.g.
+     * 'Illustration_48x48@1' is a PNG); null when absent or contentless.
+     */
+    public function getMetadataItem(string $name): ?string
+    {
+        $entry = $this->findEntry($name, 'M');
+        if ($entry === null) {
+            return null;
+        }
+        $target = $entry->isRedirect ? $this->followRedirects($entry) : $entry;
+        if ($target->clusterNum === null || $target->blobNum === null) {
+            return null;
+        }
+        return $this->getBlob($target->clusterNum, $target->blobNum);
+    }
+
+    /**
+     * Content articles: non-redirect HTML entries in the content namespace
+     * (C, or A in archives older than format 6.1), keyed by entry index.
+     * Scans only the content namespace's slice of the pointer list.
+     *
+     * $frontOnly keeps only front articles, the pages a reader would open
+     * directly, as listed in X/listing/titleOrdered/v1; the writer
+     * decides what counts (sotoki, for instance, lists each tag's first
+     * page but not its later pages). Archives without that
+     * listing (all format-5 ones) yield every article.
+     *
+     * $clusterOrder yields in cluster order instead of path order, so a full
+     * pass decompresses each cluster at most once whatever the cache size.
+     * How much that saves depends on the writer's layout: sotoki stores
+     * articles roughly in path order, so on the DIY StackExchange archive a
+     * full pass was only ~8% faster.
+     *
+     * $include and $exclude are PCRE patterns (with delimiters) matched
+     * against the entry path: an article must match $include and must not
+     * match $exclude.
+     *
+     * $contentOnly drops what is not worth indexing: pages outside the
+     * scraper's content paths (sotoki: questions only, not user profiles,
+     * tag listings or about pages; see CONTENT_PATHS) and meta-refresh stub
+     * pages, which only forward elsewhere (mwoffliner soft redirects, the
+     * shells of JavaScript-app scrapers). Stubs are found by reading the
+     * page, after ordering, so $clusterOrder still pays off.
+     *
+     * All filters combine: every one given must pass.
+     *
+     * @return \Generator<int, Dirent>
+     */
+    public function articles(
+        bool $frontOnly = false,
+        bool $clusterOrder = false,
+        ?string $include = null,
+        ?string $exclude = null,
+        bool $contentOnly = false,
+    ): \Generator {
+        foreach (['include' => $include, 'exclude' => $exclude] as $name => $pattern) {
+            if ($pattern !== null && @preg_match($pattern, '') === false) {
+                throw new \InvalidArgumentException("Invalid $name pattern: $pattern");
+            }
+        }
+        $patterns = array_filter([[$include, true], [$exclude, false]], fn (array $p): bool => $p[0] !== null);
+        if ($contentOnly) {
+            $scraper = strtolower($this->getMetadata()['Scraper'] ?? '');
+            foreach (self::CONTENT_PATHS as $prefix => $pattern) {
+                if (str_starts_with($scraper, $prefix)) {
+                    $patterns[] = [$pattern, true];
+                }
+            }
+        }
+        return $this->articleStream($frontOnly, $clusterOrder, array_values($patterns), $contentOnly);
+    }
+
+    /**
+     * Per-scraper path patterns for articles(contentOnly: true), keyed by
+     * Scraper metadata prefix.
+     */
+    public const CONTENT_PATHS = [
+        'sotoki' => '~^questions/\d+/~',
+    ];
+
+    /**
+     * @param list<array{string, bool}> $patterns [pattern, must match]
+     * @return \Generator<int, Dirent>
+     */
+    private function articleStream(bool $frontOnly, bool $clusterOrder, array $patterns, bool $skipStubs): \Generator
+    {
+        // the namespace's entries span [lowerBound(ns), lowerBound(next letter))
+        [$first, $end] = $this->usesNewNamespaceScheme()
+            ? [$this->lowerBound('C'), $this->lowerBound('D')]
+            : [$this->lowerBound('A'), $this->lowerBound('B')];
+        $front = $frontOnly ? $this->frontArticleMap() : null;
+
+        $articles = (function () use ($first, $end, $front, $patterns): \Generator {
+            for ($index = $first; $index < $end; $index++) {
+                if ($front !== null && $front[$index] === "\0") {
+                    continue;
+                }
+                $entry = $this->getEntry($index);
+                if ($entry->isRedirect || $entry->clusterNum === null
+                    || !in_array($entry->mimeType, self::HTML_MIMES, true)) {
+                    continue;
+                }
+                foreach ($patterns as [$pattern, $mustMatch]) {
+                    if ((preg_match($pattern, $entry->path) === 1) !== $mustMatch) {
+                        continue 2;
+                    }
+                }
+                yield $index => $entry;
+            }
+        })();
+        foreach ($clusterOrder ? $this->inClusterOrder($articles) : $articles as $index => $entry) {
+            if ($skipStubs && $entry->clusterNum !== null && $entry->blobNum !== null
+                && self::isRefreshStub($this->getBlob($entry->clusterNum, $entry->blobNum))) {
+                continue;
+            }
+            yield $index => $entry;
+        }
+    }
+
+    /** A small page whose job is a <meta http-equiv="refresh"> forward. */
+    private static function isRefreshStub(string $html): bool
+    {
+        return strlen($html) < 4096
+            && preg_match('~<meta\b[^>]*\bhttp-equiv\s*=\s*["\']?refresh~i', $html) === 1;
+    }
+
+    /**
+     * One byte per entry index, "\1" for entries listed in
+     * X/listing/titleOrdered/v1 and "\0" otherwise; null when the archive
+     * has no such listing. Out-of-range ids are ignored.
+     */
+    private function frontArticleMap(): ?string
+    {
+        $listing = $this->findEntry('listing/titleOrdered/v1', 'X');
+        if ($listing === null || $listing->clusterNum === null || $listing->blobNum === null) {
+            return null;
+        }
+        $ids = $this->getBlob($listing->clusterNum, $listing->blobNum);
+        $map = str_repeat("\0", $this->entryCount);
+        $count = intdiv(strlen($ids), 4);
+        for ($i = 0; $i < $count; $i++) {
+            $id = self::unpackInt('V', substr($ids, 4 * $i, 4));
+            if ($id < $this->entryCount) {
+                $map[$id] = "\1";
+            }
+        }
+        return $map;
+    }
+
+    /**
+     * Index of the first entry whose namespace + path sorts at or after
+     * $key (bytewise), or entryCount when none does.
+     */
+    private function lowerBound(string $key): int
+    {
+        $lo = 0;
+        $hi = $this->entryCount;
+        while ($lo < $hi) {
+            $mid = ($lo + $hi) >> 1;
+            $entry = $this->getEntry($mid);
+            if (strcmp($entry->namespace . $entry->path, $key) < 0) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+        return $lo;
+    }
+
     // ---------------------------------------------------------------- content
 
     public function getEntry(int $index): Dirent
@@ -253,13 +454,163 @@ final class ZimArchive
      * The entry's content converted from HTML to Markdown
      * (league/html-to-markdown). strip_tags is on so div/span scaffolding
      * common in ZIM articles does not survive; redirects resolve like
-     * getContent().
+     * getContent(). $clean converts getCleanHtml() instead of the whole
+     * page.
      */
-    public function getMarkdown(int $index, bool $resolveRedirects = true): string
+    public function getMarkdown(int $index, bool $resolveRedirects = true, bool $clean = false): string
     {
-        $html = $this->getContent($index, $resolveRedirects);
+        $html = $clean ? $this->getCleanHtml($index, $resolveRedirects) : $this->getContent($index, $resolveRedirects);
         $this->htmlConverter ??= new HtmlConverter(['strip_tags' => true]);
         return $this->htmlConverter->convert($html);
+    }
+
+    /**
+     * The entry's main content as an HTML fragment, without navigation,
+     * reference lists and other page furniture (see HtmlCleaner; the
+     * profile follows the Scraper metadata). Redirects resolve like
+     * getContent().
+     */
+    public function getCleanHtml(int $index, bool $resolveRedirects = true): string
+    {
+        return HtmlCleaner::clean(
+            $this->getContent($index, $resolveRedirects),
+            $this->getMetadata()['Scraper'] ?? '',
+        );
+    }
+
+    /**
+     * The entry's content as plain text with paragraph breaks; cleaned
+     * like getCleanHtml() unless $clean is false.
+     */
+    public function getText(int $index, bool $resolveRedirects = true, bool $clean = true): string
+    {
+        return HtmlCleaner::toText(
+            $clean ? $this->getCleanHtml($index, $resolveRedirects) : $this->getContent($index, $resolveRedirects),
+        );
+    }
+
+    /**
+     * The entry's cleaned content (getCleanHtml()) split into chunks for
+     * embedding: sections follow the headings, blocks are packed up to
+     * $maxChars characters, and each chunk records its heading trail (see
+     * Chunker). Chunk::withContext($entry->title) prefixes the trail.
+     *
+     * @return list<Chunk>
+     */
+    public function getChunks(int $index, int $maxChars = 2000, int $overlapChars = 0, bool $resolveRedirects = true): array
+    {
+        return Chunker::chunk(
+            $this->getCleanHtml($index, $resolveRedirects),
+            $maxChars,
+            $overlapChars,
+            $this->getArchiveKey() . "\0" . $this->getEntry($index)->path,
+        );
+    }
+
+    /**
+     * A key for this archive that survives new releases: the Name
+     * metadata plus Flavour (maxi and nopic builds share a Name), e.g.
+     * "wikiciv_en_all/maxi". Falls back to the UUID, which changes with
+     * every release, when Name is missing. Chunk ids are derived from it.
+     */
+    public function getArchiveKey(): string
+    {
+        $metadata = $this->getMetadata();
+        $name = trim($metadata['Name'] ?? '');
+        if ($name === '') {
+            return bin2hex($this->getUuid());
+        }
+        $flavour = trim($metadata['Flavour'] ?? '');
+        return $flavour === '' ? $name : "$name/$flavour";
+    }
+
+    /**
+     * A fingerprint (xxh128, hex) of the entry's raw content, following
+     * redirects; store it to tell later whether an article changed.
+     */
+    public function getContentHash(int $index): string
+    {
+        return hash('xxh128', $this->getContent($index));
+    }
+
+    /**
+     * Articles that differ between $old (an earlier release of the same
+     * archive) and this one, compared by path and raw content. Both
+     * archives' articles() are walked side by side in path order, so
+     * memory stays constant; each common article is read from both.
+     *
+     * Yields ['change' => 'added'|'removed'|'changed', 'path' => string,
+     * 'index' => entry index here or null, 'oldIndex' => entry index in
+     * $old or null], in path order. Raw content changes when the scraper
+     * changes its page template, which can mark most articles changed;
+     * content-derived chunk ids keep the re-embedding to chunks whose text
+     * actually changed.
+     *
+     * Archives whose pointer list breaks path order (validate() reports
+     * 'path-order') give unreliable results.
+     *
+     * @return \Generator<int, array{change: 'added'|'removed'|'changed', path: string, index: int|null, oldIndex: int|null}>
+     */
+    public function diff(self $old, bool $frontOnly = false): \Generator
+    {
+        $new = $this->articles($frontOnly);
+        $previous = $old->articles($frontOnly);
+        while (true) {
+            $n = $new->valid() ? $new->current() : null;
+            $o = $previous->valid() ? $previous->current() : null;
+            if ($n === null) {
+                if ($o === null) {
+                    return;
+                }
+                $cmp = 1;
+            } else {
+                $cmp = $o === null ? -1 : strcmp($n->path, $o->path);
+            }
+            if ($cmp < 0) {
+                yield ['change' => 'added', 'path' => $n->path, 'index' => $n->index, 'oldIndex' => null];
+                $new->next();
+                continue;
+            }
+            if ($cmp > 0) {
+                yield ['change' => 'removed', 'path' => $o->path, 'index' => null, 'oldIndex' => $o->index];
+                $previous->next();
+                continue;
+            }
+            // the same path in both
+            if ($this->getContent($n->index) !== $old->getContent($o->index)) {
+                yield ['change' => 'changed', 'path' => $n->path, 'index' => $n->index, 'oldIndex' => $o->index];
+            }
+            $new->next();
+            $previous->next();
+        }
+    }
+
+    /**
+     * The entry's original web address, for citations; null when it cannot
+     * be told reliably. Redirects are followed. In order:
+     *
+     * - the page's own <link rel="canonical"> (or og:url) when absolute
+     *   http(s): mwoffliner writes it for every article;
+     * - sotoki: https://<site>/<path>, the site being Name up to its first
+     *   '_' (e.g. diy.stackexchange.com);
+     * - zimit/warc2zim: https://<path>, whose first segment is the host.
+     *
+     * Other scrapers (devdocs, ted, youtube, freecodecamp, phet, ...) give
+     * null: their paths do not map onto the original site.
+     */
+    public function getSourceUrl(int $index): ?string
+    {
+        $entry = $this->getEntry($index);
+        if ($entry->isRedirect) {
+            $entry = $this->followRedirects($entry);
+        }
+        if ($entry->clusterNum === null || $entry->blobNum === null) {
+            return null;
+        }
+        $html = in_array($entry->mimeType, self::HTML_MIMES, true)
+            ? $this->getBlob($entry->clusterNum, $entry->blobNum)
+            : null;
+        return SourceUrl::guess($entry->path, $html, $this->getMetadata());
     }
 
     /** MIME types whose content getReferences() scans for resource references. */
@@ -390,7 +741,7 @@ final class ZimArchive
         $newScheme = $this->usesNewNamespaceScheme();
         $written = 0;
         $outputPath = static fn (Dirent $e): string => $newScheme ? $e->path : $e->namespace . '/' . $e->path;
-        foreach ($this->entriesInClusterOrder() as $entry) {
+        foreach ($this->inClusterOrder($this->entries()) as $entry) {
             if ($newScheme && $entry->namespace !== 'C') {
                 continue;
             }
@@ -425,24 +776,28 @@ final class ZimArchive
     }
 
     /**
-     * All entries in libzim's "efficient" order, which zimdump dumps in:
-     * sorted by cluster number, then entry index, with redirects and other
-     * contentless entries counted as cluster 0. Extracting in this order
-     * also decompresses each cluster once instead of revisiting evicted ones.
-     * Counting sort over packed u32 strings (8 bytes per entry in total).
+     * $entries in libzim's "efficient" order, which zimdump dumps in:
+     * sorted by cluster number, then by position in $entries, with
+     * redirects and other contentless entries counted as cluster 0. Reading
+     * in this order decompresses each cluster once instead of revisiting
+     * evicted ones. Counting sort over packed u32 strings (8 bytes per
+     * entry); entries are re-read on yield, so memory stays bounded.
      *
-     * @return \Generator<int, Dirent>
+     * @param iterable<Dirent> $entries
+     * @return \Generator<int, Dirent> keyed by entry index
      */
-    private function entriesInClusterOrder(): \Generator
+    private function inClusterOrder(iterable $entries): \Generator
     {
         $keys = '';
+        $indices = '';
         $counts = [];
-        for ($i = 0; $i < $this->entryCount; $i++) {
-            $entry = $this->getEntry($i);
+        foreach ($entries as $entry) {
             $key = $entry->isSpecial() ? 0 : (int) $entry->clusterNum;
             $keys .= pack('V', $key);
+            $indices .= pack('V', $entry->index);
             $counts[$key] = ($counts[$key] ?? 0) + 1;
         }
+        $total = intdiv(strlen($indices), 4);
         ksort($counts);
         $next = [];
         $position = 0;
@@ -450,17 +805,17 @@ final class ZimArchive
             $next[$key] = $position;
             $position += $count;
         }
-        $order = str_repeat("\0", 4 * $this->entryCount);
-        for ($i = 0; $i < $this->entryCount; $i++) {
+        $order = str_repeat("\0", 4 * $total);
+        for ($i = 0; $i < $total; $i++) {
             $at = 4 * $next[self::unpackInt('V', substr($keys, 4 * $i, 4))]++;
-            $packed = pack('V', $i);
             for ($b = 0; $b < 4; $b++) {
-                $order[$at + $b] = $packed[$b];
+                $order[$at + $b] = $indices[4 * $i + $b];
             }
         }
-        unset($keys, $counts, $next);
-        for ($p = 0; $p < $this->entryCount; $p++) {
-            yield $this->getEntry(self::unpackInt('V', substr($order, 4 * $p, 4)));
+        unset($keys, $indices, $counts, $next);
+        for ($p = 0; $p < $total; $p++) {
+            $index = self::unpackInt('V', substr($order, 4 * $p, 4));
+            yield $index => $this->getEntry($index);
         }
     }
 

@@ -73,6 +73,138 @@ final class ZimArchiveTest extends TestCase
         self::assertNull(self::zim()->findEntry('no/such/path', 'C'));
     }
 
+    public function testGetMetadata(): void
+    {
+        $meta = self::zim()->getMetadata();
+        self::assertSame([
+            'Counter', 'Creator', 'Date', 'Description', 'Flavour', 'Language',
+            'Name', 'Publisher', 'Scraper', 'Source', 'Tags', 'Title',
+        ], array_keys($meta));
+        self::assertSame('WikiCiv', $meta['Title']);
+        self::assertSame('wikiciv_en_all', $meta['Name']);
+        self::assertSame('eng', $meta['Language']);
+        self::assertSame('mwoffliner 1.17.2', $meta['Scraper']);
+        self::assertSame($meta, self::zim()->getMetadata());
+
+        // binary items are left out of getMetadata() but readable one by one
+        $png = self::zim()->getMetadataItem('Illustration_48x48@1');
+        self::assertNotNull($png);
+        self::assertStringStartsWith("\x89PNG", $png);
+        self::assertSame('WikiCiv', self::zim()->getMetadataItem('Title'));
+        self::assertNull(self::zim()->getMetadataItem('NoSuchItem'));
+    }
+
+    public function testArticles(): void
+    {
+        $zim = self::zim();
+        $articles = iterator_to_array($zim->articles());
+        self::assertCount(400, $articles);
+        $previous = -1;
+        foreach ($articles as $index => $entry) {
+            self::assertSame($index, $entry->index);
+            self::assertGreaterThan($previous, $index);
+            self::assertSame(['C', 'text/html', false], [$entry->namespace, $entry->mimeType, $entry->isRedirect]);
+            $previous = $index;
+        }
+        // matches a filter over every entry
+        $expected = 0;
+        foreach ($zim->entries() as $entry) {
+            $expected += (int) ($entry->namespace === 'C' && !$entry->isRedirect && $entry->mimeType === 'text/html');
+        }
+        self::assertSame($expected, count($articles));
+
+        // every article here is a front article (v1 lists them plus 41 redirects)
+        self::assertSame(array_keys($articles), array_keys(iterator_to_array($zim->articles(frontOnly: true))));
+
+        // cluster order: same set, non-decreasing cluster numbers
+        $byCluster = iterator_to_array($zim->articles(clusterOrder: true));
+        self::assertEqualsCanonicalizing(array_keys($articles), array_keys($byCluster));
+        $clusters = array_map(fn ($e) => $e->clusterNum, array_values($byCluster));
+        $sorted = $clusters;
+        sort($sorted);
+        self::assertSame($sorted, $clusters);
+    }
+
+    public function testArchiveKeyHashAndChunkIds(): void
+    {
+        $zim = self::zim();
+        self::assertSame('wikiciv_en_all/maxi', $zim->getArchiveKey());
+
+        $index = $zim->findEntry('Water', 'C')?->index;
+        self::assertNotNull($index);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $zim->getContentHash($index));
+        self::assertSame($zim->getContentHash($index), $zim->getContentHash($index));
+        self::assertNotSame($zim->getContentHash($index), $zim->getContentHash($index + 1));
+
+        $chunks = $zim->getChunks($index);
+        $ids = array_column($chunks, 'id');
+        self::assertCount(count($chunks), array_unique($ids));
+        // ids are reproducible from a fresh handle
+        self::assertSame($ids, array_column(ZimArchive::open(self::ZIM)->getChunks($index), 'id'));
+    }
+
+    public function testDiffAgainstItselfIsEmpty(): void
+    {
+        self::assertSame([], iterator_to_array(self::zim()->diff(ZimArchive::open(self::ZIM)), false));
+    }
+
+    public function testSourceUrl(): void
+    {
+        $zim = self::zim();
+        $water = $zim->findEntry('Water', 'C');
+        self::assertNotNull($water);
+        self::assertSame('https://wikiciv.org/index.php/Water', $zim->getSourceUrl($water->index));
+        // a meta-refresh stub has no canonical link
+        $metal = $zim->findEntry('Metal', 'C');
+        self::assertNotNull($metal);
+        self::assertNull($zim->getSourceUrl($metal->index));
+        // non-HTML entries of a mwoffliner archive have no source URL
+        $listing = $zim->findEntry('listing/titleOrdered/v1', 'X');
+        self::assertNotNull($listing);
+        self::assertNull($zim->getSourceUrl($listing->index));
+    }
+
+    public function testArticleFilters(): void
+    {
+        $zim = self::zim();
+        $paths = self::paths(...);
+
+        $modules = $paths($zim->articles(include: '~^Module:~'));
+        $rest = $paths($zim->articles(exclude: '~^Module:~'));
+        self::assertNotEmpty($modules);
+        self::assertSame(400, count($modules) + count($rest));
+        foreach ($modules as $path) {
+            self::assertStringStartsWith('Module:', $path);
+        }
+        self::assertSame([], $paths($zim->articles(include: '~^Module:~', exclude: '~^Module:~')));
+
+        // contentOnly drops the meta-refresh stub C/Metal, in either order
+        $content = $paths($zim->articles(contentOnly: true));
+        self::assertCount(399, $content);
+        self::assertNotContains('Metal', $content);
+        self::assertEqualsCanonicalizing($content, $paths($zim->articles(clusterOrder: true, contentOnly: true)));
+    }
+
+    /**
+     * @param iterable<int, \OpenZim\Dirent> $articles
+     * @return list<string>
+     */
+    private static function paths(iterable $articles): array
+    {
+        $paths = [];
+        foreach ($articles as $entry) {
+            $paths[] = $entry->path;
+        }
+        return $paths;
+    }
+
+    public function testArticleFilterRejectsBadPatternsUpFront(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        // throws on the call itself, before any iteration
+        self::zim()->articles(exclude: 'no delimiters');
+    }
+
     public function testHtmlContent(): void
     {
         foreach (self::zim()->entries() as $entry) {
@@ -102,6 +234,33 @@ final class ZimArchiveTest extends TestCase
             }
         }
         self::fail('No HTML entry found');
+    }
+
+    public function testCleanTextDropsWikiFurniture(): void
+    {
+        $zim = self::zim();
+        $index = $zim->findEntry('Water', 'C')?->index;
+        self::assertNotNull($index);
+
+        $raw = $zim->getText($index, clean: false);
+        $clean = $zim->getText($index);
+        // whole-page text: citation markers and the reference list, but never script source
+        self::assertMatchesRegularExpression('/\[\d+\]/', $raw);
+        self::assertStringContainsString('Retrieved', $raw);
+        self::assertStringNotContainsString('RLCONF', $raw);
+
+        self::assertStringStartsWith('A globule of liquid water', $clean);
+        self::assertStringContainsString('Water (chemical formula H2O) is an inorganic', $clean);
+        self::assertDoesNotMatchRegularExpression('/\[\d+\]/', $clean);
+        self::assertStringNotContainsString('Retrieved', $clean);
+        self::assertStringNotContainsString('<', $clean);
+
+        $html = $zim->getCleanHtml($index);
+        self::assertStringNotContainsString('mw-references-wrap', $html);
+        self::assertStringNotContainsString('zim-footer', $html);
+        $markdown = $zim->getMarkdown($index, clean: true);
+        self::assertStringNotContainsString('Retrieved', $markdown);
+        self::assertLessThan(strlen($zim->getMarkdown($index)), strlen($markdown));
     }
 
     public function testGetReferences(): void

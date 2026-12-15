@@ -58,6 +58,70 @@ final class LargeZimArchiveTest extends TestCase
         self::assertArrayHasKey('C', $namespaces);
     }
 
+    public function testFrontArticlesDropPaginatedTagListings(): void
+    {
+        $all = 0;
+        foreach (self::zim()->articles() as $entry) {
+            $all++;
+        }
+        $front = 0;
+        $tagPages = 0;
+        $pagedTagPages = 0;
+        foreach (self::zim()->articles(frontOnly: true, clusterOrder: true) as $entry) {
+            $front++;
+            if (str_starts_with($entry->path, 'questions/tagged/')) {
+                $tagPages++;
+                $pagedTagPages += (int) str_contains($entry->path, '_page=');
+            }
+        }
+        self::assertSame(177225, $all);
+        // X/listing/titleOrdered/v1 lists 165653 entries, all of them articles
+        self::assertSame(165653, $front);
+        // sotoki lists each tag's first page as a front article, not its later pages
+        self::assertSame(1011, $tagPages);
+        self::assertSame(0, $pagedTagPages);
+    }
+
+    public function testCleanTextOfQuestionPage(): void
+    {
+        $zim = self::zim();
+        $question = null;
+        foreach ($zim->articles(frontOnly: true) as $entry) {
+            if (preg_match('~^questions/\d+/~', $entry->path)) {
+                $question = $entry;
+                break;
+            }
+        }
+        self::assertNotNull($question);
+        $text = $zim->getText($question->index);
+        self::assertStringStartsWith("Question\n\n", $text);
+        self::assertMatchesRegularExpression('/^Answer \(score -?\d+(, accepted)?\)$/m', $text);
+        self::assertStringNotContainsString('reputation score', $zim->getCleanHtml($question->index));
+    }
+
+    public function testSourceUrlOfQuestion(): void
+    {
+        $entry = self::zim()->findEntry('questions/1/how-do-i-install-a-new-non-load-bearing-wall-in-my-basement', 'C');
+        self::assertNotNull($entry);
+        self::assertSame(
+            'https://diy.stackexchange.com/questions/1/how-do-i-install-a-new-non-load-bearing-wall-in-my-basement',
+            self::zim()->getSourceUrl($entry->index),
+        );
+    }
+
+    public function testContentOnlyKeepsQuestions(): void
+    {
+        $count = 0;
+        foreach (self::zim()->articles(frontOnly: true, contentOnly: true) as $entry) {
+            if (preg_match('~^questions/\d+/~', $entry->path) !== 1) {
+                self::fail("{$entry->path} is not a question");
+            }
+            $count++;
+        }
+        // of 165653 front articles: 71792 user profiles, 1011 tag pages and 3 index pages go
+        self::assertSame(92847, $count);
+    }
+
     public function testMainEntryContent(): void
     {
         $main = self::zim()->getMainEntry();
