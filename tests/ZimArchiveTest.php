@@ -198,6 +198,79 @@ final class ZimArchiveTest extends TestCase
         return $paths;
     }
 
+    public function testResumeAfterContinuesInEitherOrder(): void
+    {
+        $zim = self::zim();
+        foreach ([false, true] as $clusterOrder) {
+            $all = array_keys(iterator_to_array($zim->articles(clusterOrder: $clusterOrder, contentOnly: true)));
+            foreach ([0, 1, 57, 200, count($all) - 2, count($all) - 1] as $k) {
+                $rest = array_keys(iterator_to_array(
+                    $zim->articles(clusterOrder: $clusterOrder, contentOnly: true, resumeAfter: $all[$k]),
+                ));
+                self::assertSame(array_slice($all, $k + 1), $rest, "clusterOrder=" . var_export($clusterOrder, true) . " k=$k");
+            }
+        }
+    }
+
+    public function testShardsPartitionByCluster(): void
+    {
+        $zim = self::zim();
+        foreach ([false, true] as $clusterOrder) {
+            $all = array_keys(iterator_to_array($zim->articles(clusterOrder: $clusterOrder)));
+            $union = [];
+            $clustersSeen = [];
+            for ($k = 0; $k < 3; $k++) {
+                $shard = iterator_to_array($zim->articles(clusterOrder: $clusterOrder, shard: $k, shards: 3));
+                // a shard keeps the full run's relative order
+                self::assertSame(array_values(array_intersect($all, array_keys($shard))), array_keys($shard));
+                foreach ($shard as $entry) {
+                    $owner = $clustersSeen[$entry->clusterNum] ??= $k;
+                    self::assertSame($k, $owner, "cluster {$entry->clusterNum} in two shards");
+                }
+                $union = [...$union, ...array_keys($shard)];
+            }
+            self::assertCount(count($all), $union);
+            self::assertEqualsCanonicalizing($all, $union);
+        }
+
+        // shards resume independently
+        $shard1 = array_keys(iterator_to_array($zim->articles(clusterOrder: true, shard: 1, shards: 2)));
+        if (count($shard1) > 1) {
+            self::assertSame(
+                array_slice($shard1, 1),
+                array_keys(iterator_to_array($zim->articles(clusterOrder: true, shard: 1, shards: 2, resumeAfter: $shard1[0]))),
+            );
+        }
+    }
+
+    public function testResumeAndShardArgumentsAreChecked(): void
+    {
+        $zim = self::zim();
+        $redirect = null;
+        foreach ($zim->entries() as $entry) {
+            if ($entry->isRedirect) {
+                $redirect = $entry->index;
+                break;
+            }
+        }
+        self::assertNotNull($redirect);
+        foreach ([
+            fn () => $zim->articles(shard: 2, shards: 2),
+            fn () => $zim->articles(shard: -1, shards: 2),
+            fn () => $zim->articles(shards: 0),
+            fn () => $zim->articles(resumeAfter: -1),
+            fn () => $zim->articles(resumeAfter: $zim->getEntryCount()),
+            fn () => $zim->articles(resumeAfter: $redirect),
+        ] as $i => $call) {
+            try {
+                $call();
+                self::fail("call $i did not throw");
+            } catch (\InvalidArgumentException) {
+                self::addToAssertionCount(1);
+            }
+        }
+    }
+
     public function testArticleFilterRejectsBadPatternsUpFront(): void
     {
         $this->expectException(\InvalidArgumentException::class);

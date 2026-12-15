@@ -20,6 +20,9 @@ between minor versions).
 - `articles()` filters: `include`/`exclude` path patterns and
   `contentOnly` (per-scraper content paths, e.g. sotoki questions only,
   and no meta-refresh stub pages).
+- `articles()` resume and sharding: `resumeAfter` continues after the last
+  finished article in either order; `shard`/`shards` split a run between
+  processes by cluster.
 - Content cleaning for text extraction: `getCleanHtml()`, `getText()` and
   `getMarkdown(clean: true)` keep an article's main content, with profiles
   chosen from the Scraper metadata (mwoffliner, sotoki, generic). The

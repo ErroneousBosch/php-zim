@@ -122,6 +122,18 @@ final class LargeZimArchiveTest extends TestCase
         self::assertSame(92847, $count);
     }
 
+    public function testShardsCoverContentOnly(): void
+    {
+        $total = 0;
+        for ($k = 0; $k < 4; $k++) {
+            foreach (self::zim()->articles(frontOnly: true, clusterOrder: true, contentOnly: true, shard: $k, shards: 4) as $entry) {
+                self::assertSame($k, $entry->clusterNum % 4);
+                $total++;
+            }
+        }
+        self::assertSame(92847, $total);
+    }
+
     public function testMainEntryContent(): void
     {
         $main = self::zim()->getMainEntry();

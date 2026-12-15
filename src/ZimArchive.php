@@ -243,6 +243,15 @@ final class ZimArchive
      *
      * All filters combine: every one given must pass.
      *
+     * $resumeAfter continues an interrupted run: pass the index of the last
+     * article you finished, with the same other arguments, and iteration
+     * picks up right after it in the same order (path or cluster order).
+     *
+     * $shard and $shards split the work between processes: shard k of n
+     * gets the articles whose cluster number modulo n is k. Every article
+     * lands in exactly one shard and no cluster is decompressed by two
+     * shards. Each shard resumes on its own.
+     *
      * @return \Generator<int, Dirent>
      */
     public function articles(
@@ -251,7 +260,25 @@ final class ZimArchive
         ?string $include = null,
         ?string $exclude = null,
         bool $contentOnly = false,
+        ?int $resumeAfter = null,
+        int $shard = 0,
+        int $shards = 1,
     ): \Generator {
+        if ($shards < 1 || $shard < 0 || $shard >= $shards) {
+            throw new \InvalidArgumentException("Shard $shard of $shards is out of range (need 0 <= shard < shards)");
+        }
+        $resume = null;
+        if ($resumeAfter !== null) {
+            if ($resumeAfter < 0 || $resumeAfter >= $this->entryCount) {
+                throw new \InvalidArgumentException("resumeAfter $resumeAfter is not an entry index");
+            }
+            $last = $this->getEntry($resumeAfter);
+            if ($last->clusterNum === null) {
+                throw new \InvalidArgumentException("resumeAfter $resumeAfter ('{$last->path}') is not an article");
+            }
+            // position in the iteration order: [cluster, index] in cluster order, [0, index] in path order
+            $resume = [$clusterOrder ? $last->clusterNum : 0, $resumeAfter];
+        }
         foreach (['include' => $include, 'exclude' => $exclude] as $name => $pattern) {
             if ($pattern !== null && @preg_match($pattern, '') === false) {
                 throw new \InvalidArgumentException("Invalid $name pattern: $pattern");
@@ -266,7 +293,7 @@ final class ZimArchive
                 }
             }
         }
-        return $this->articleStream($frontOnly, $clusterOrder, array_values($patterns), $contentOnly);
+        return $this->articleStream($frontOnly, $clusterOrder, array_values($patterns), $contentOnly, $resume, $shard, $shards);
     }
 
     /**
@@ -279,17 +306,29 @@ final class ZimArchive
 
     /**
      * @param list<array{string, bool}> $patterns [pattern, must match]
+     * @param array{int, int}|null $resume [cluster (0 in path order), index] of the last finished article
      * @return \Generator<int, Dirent>
      */
-    private function articleStream(bool $frontOnly, bool $clusterOrder, array $patterns, bool $skipStubs): \Generator
-    {
+    private function articleStream(
+        bool $frontOnly,
+        bool $clusterOrder,
+        array $patterns,
+        bool $skipStubs,
+        ?array $resume,
+        int $shard,
+        int $shards,
+    ): \Generator {
         // the namespace's entries span [lowerBound(ns), lowerBound(next letter))
         [$first, $end] = $this->usesNewNamespaceScheme()
             ? [$this->lowerBound('C'), $this->lowerBound('D')]
             : [$this->lowerBound('A'), $this->lowerBound('B')];
         $front = $frontOnly ? $this->frontArticleMap() : null;
+        if ($resume !== null && !$clusterOrder) {
+            // path order follows the index: start right after the last one
+            $first = max($first, $resume[1] + 1);
+        }
 
-        $articles = (function () use ($first, $end, $front, $patterns): \Generator {
+        $articles = (function () use ($first, $end, $front, $patterns, $resume, $clusterOrder, $shard, $shards): \Generator {
             for ($index = $first; $index < $end; $index++) {
                 if ($front !== null && $front[$index] === "\0") {
                     continue;
@@ -297,6 +336,13 @@ final class ZimArchive
                 $entry = $this->getEntry($index);
                 if ($entry->isRedirect || $entry->clusterNum === null
                     || !in_array($entry->mimeType, self::HTML_MIMES, true)) {
+                    continue;
+                }
+                if ($shards > 1 && $entry->clusterNum % $shards !== $shard) {
+                    continue;
+                }
+                if ($resume !== null && $clusterOrder
+                    && ($entry->clusterNum < $resume[0] || ($entry->clusterNum === $resume[0] && $index <= $resume[1]))) {
                     continue;
                 }
                 foreach ($patterns as [$pattern, $mustMatch]) {

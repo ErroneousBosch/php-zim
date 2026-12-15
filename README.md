@@ -45,6 +45,11 @@ foreach ($zim->articles(frontOnly: true, clusterOrder: true, contentOnly: true) 
     $markdown = $zim->getMarkdown($index);
 }
 
+// worker 2 of 4, resuming after the last article it finished
+foreach ($zim->articles(clusterOrder: true, contentOnly: true, shard: 2, shards: 4, resumeAfter: $saved) as $index => $entry) {
+    // ... process, then save $index
+}
+
 $html = $zim->getContent($index);  // resolves redirects
 $md = $zim->getMarkdown($index);   // same content converted to Markdown
 $text = $zim->getText($index);     // main content only, as plain text
@@ -98,6 +103,12 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   StackExchange) and skips meta-refresh stub pages (mwoffliner soft
   redirects, and the forwarding shells of JavaScript-app scrapers such as
   freeCodeCamp, YouTube and Gutenberg, whose text is not in HTML).
+  `resumeAfter: $lastIndex` continues an interrupted run right after the
+  last finished article, in either order; `shard: $k, shards: $n` splits a
+  run between processes by cluster (cluster number modulo n), so no two
+  workers decompress the same cluster. Shards are as even as the cluster
+  layout allows: within 0.2% on DIY StackExchange (1,131 clusters), but an
+  archive whose articles sit in two clusters splits at most two ways.
 - The title index is not parsed (many writers omit it); `findEntry()`
   binary-searches the path-sorted directory pointer list instead, and
   `validate()` reports archives that break that order (`path-order`).
