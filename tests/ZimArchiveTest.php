@@ -198,6 +198,154 @@ final class ZimArchiveTest extends TestCase
         return $paths;
     }
 
+    public function testResumeAfterContinuesInEitherOrder(): void
+    {
+        $zim = self::zim();
+        foreach ([false, true] as $clusterOrder) {
+            $all = array_keys(iterator_to_array($zim->articles(clusterOrder: $clusterOrder, contentOnly: true)));
+            foreach ([0, 1, 57, 200, count($all) - 2, count($all) - 1] as $k) {
+                $rest = array_keys(iterator_to_array(
+                    $zim->articles(clusterOrder: $clusterOrder, contentOnly: true, resumeAfter: $all[$k]),
+                ));
+                self::assertSame(array_slice($all, $k + 1), $rest, "clusterOrder=" . var_export($clusterOrder, true) . " k=$k");
+            }
+        }
+    }
+
+    public function testShardsPartitionByCluster(): void
+    {
+        $zim = self::zim();
+        foreach ([false, true] as $clusterOrder) {
+            $all = array_keys(iterator_to_array($zim->articles(clusterOrder: $clusterOrder)));
+            $union = [];
+            $clustersSeen = [];
+            for ($k = 0; $k < 3; $k++) {
+                $shard = iterator_to_array($zim->articles(clusterOrder: $clusterOrder, shard: $k, shards: 3));
+                // a shard keeps the full run's relative order
+                self::assertSame(array_values(array_intersect($all, array_keys($shard))), array_keys($shard));
+                foreach ($shard as $entry) {
+                    $owner = $clustersSeen[$entry->clusterNum] ??= $k;
+                    self::assertSame($k, $owner, "cluster {$entry->clusterNum} in two shards");
+                }
+                $union = [...$union, ...array_keys($shard)];
+            }
+            self::assertCount(count($all), $union);
+            self::assertEqualsCanonicalizing($all, $union);
+        }
+
+        // shards resume independently
+        $shard1 = array_keys(iterator_to_array($zim->articles(clusterOrder: true, shard: 1, shards: 2)));
+        if (count($shard1) > 1) {
+            self::assertSame(
+                array_slice($shard1, 1),
+                array_keys(iterator_to_array($zim->articles(clusterOrder: true, shard: 1, shards: 2, resumeAfter: $shard1[0]))),
+            );
+        }
+    }
+
+    public function testResumeAndShardArgumentsAreChecked(): void
+    {
+        $zim = self::zim();
+        $redirect = null;
+        foreach ($zim->entries() as $entry) {
+            if ($entry->isRedirect) {
+                $redirect = $entry->index;
+                break;
+            }
+        }
+        self::assertNotNull($redirect);
+        foreach ([
+            fn () => $zim->articles(shard: 2, shards: 2),
+            fn () => $zim->articles(shard: -1, shards: 2),
+            fn () => $zim->articles(shards: 0),
+            fn () => $zim->articles(resumeAfter: -1),
+            fn () => $zim->articles(resumeAfter: $zim->getEntryCount()),
+            fn () => $zim->articles(resumeAfter: $redirect),
+        ] as $i => $call) {
+            try {
+                $call();
+                self::fail("call $i did not throw");
+            } catch (\InvalidArgumentException) {
+                self::addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testAliasesFromRedirects(): void
+    {
+        $zim = self::zim();
+        $aliases = function (string $path) use ($zim): array {
+            $entry = $zim->findEntry($path, 'C');
+            self::assertNotNull($entry, $path);
+            return $zim->getAliases($entry->index);
+        };
+        self::assertSame(['Cilantro'], $aliases('Coriander'));
+        self::assertSame(['Arrow', 'Bow'], $aliases('Bow_and_arrow'));
+        self::assertSame([], $aliases('Water'));
+        // asking with a redirect answers for its target
+        self::assertSame(['Cilantro'], $aliases('Cilantro'));
+
+        $articles = 0;
+        $total = 0;
+        foreach ($zim->articles() as $index => $entry) {
+            $list = $zim->getAliases($index);
+            foreach ($list as $alias) {
+                self::assertNotSame(mb_strtolower($entry->title), mb_strtolower($alias));
+            }
+            self::assertSame(count($list), count(array_unique(array_map('mb_strtolower', $list))));
+            $articles += (int) ($list !== []);
+            $total += count($list);
+        }
+        // 41 redirects; 15 only repeat their target's title
+        self::assertSame([24, 25], [$articles, $total]);
+    }
+
+    public function testAliasesFollowRedirectChains(): void
+    {
+        $zim = ZimArchive::open(__DIR__ . '/fixtures/redirects.zim');
+        $target = $zim->findEntry('a/b/target.html', 'C');
+        self::assertNotNull($target);
+        // r5 reaches the target through r2
+        self::assertSame(['a/b/r7', 'a/c/r1', 'r2', 'r5'], $zim->getAliases($target->index));
+        $top = $zim->findEntry('top', 'C');
+        self::assertNotNull($top);
+        self::assertSame(['a/r3', 'q"<>'], $zim->getAliases($top->index));
+    }
+
+    public function testLinks(): void
+    {
+        $zim = self::zim();
+        $water = $zim->findEntry('Water', 'C');
+        self::assertNotNull($water);
+        $links = $zim->getLinks($water->index);
+        $byPath = array_column(array_filter($links, fn ($l) => $l['index'] !== null), null, 'path');
+        self::assertSame(['Energy', 'energy'], [$byPath['Energy']['title'], $byPath['Energy']['text']]);
+        self::assertArrayHasKey('Ice', $byPath);
+        self::assertArrayHasKey('Snow', $byPath);
+        foreach ($links as $link) {
+            if ($link['index'] === null) {
+                self::assertMatchesRegularExpression('#^(https?:)?//#', $link['href']);
+            } else {
+                self::assertNotSame($water->index, $link['index']);
+                self::assertFalse($zim->getEntry($link['index'])->isRedirect);
+            }
+            self::assertStringStartsNotWith('#', $link['href']);
+        }
+        // one item per target
+        $targets = array_filter(array_column($links, 'index'));
+        self::assertSame(count($targets), count(array_unique($targets)));
+        // the whole page adds navigation links on top of the content's
+        $whole = $zim->getLinks($water->index, clean: false);
+        self::assertGreaterThan(count($links), count($whole));
+
+        // a link to a redirect resolves to the article
+        $activities = $zim->findEntry('Activities', 'C');
+        self::assertNotNull($activities);
+        $redirected = array_values(array_filter($zim->getLinks($activities->index), fn ($l) => $l['href'] === 'Simple_Machines'));
+        self::assertCount(1, $redirected);
+        self::assertSame('Simple_machines', $redirected[0]['path']);
+    }
+
     public function testArticleFilterRejectsBadPatternsUpFront(): void
     {
         $this->expectException(\InvalidArgumentException::class);

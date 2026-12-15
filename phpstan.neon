@@ -4,5 +4,6 @@ parameters:
         - src
         - tests
         - index.php
+        - bin/zim2jsonl
     excludePaths:
         - tests/fixtures

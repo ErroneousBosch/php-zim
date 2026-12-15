@@ -122,6 +122,42 @@ final class LargeZimArchiveTest extends TestCase
         self::assertSame(92847, $count);
     }
 
+    public function testShardsCoverContentOnly(): void
+    {
+        $total = 0;
+        for ($k = 0; $k < 4; $k++) {
+            foreach (self::zim()->articles(frontOnly: true, clusterOrder: true, contentOnly: true, shard: $k, shards: 4) as $entry) {
+                self::assertSame($k, $entry->clusterNum % 4);
+                $total++;
+            }
+        }
+        self::assertSame(92847, $total);
+    }
+
+    public function testStackExchangeRedirectsAreNotAliases(): void
+    {
+        // its 244k redirects are a/<id> and q/<id> shortcuts without names
+        $question = self::zim()->findEntry('questions/1/how-do-i-install-a-new-non-load-bearing-wall-in-my-basement', 'C');
+        self::assertNotNull($question);
+        self::assertSame([], self::zim()->getAliases($question->index));
+    }
+
+    public function testLinksBetweenQuestions(): void
+    {
+        $zim = self::zim();
+        $source = $zim->findEntry('questions/263/are-tankless-water-heaters-worth-it-in-cold-climates', 'C');
+        self::assertNotNull($source);
+        // sotoki writes internal links as "//:None/../../questions/61/..."
+        $links = array_values(array_filter(
+            $zim->getLinks($source->index),
+            fn ($l) => str_starts_with($l['href'], '//:None/../../questions/61/'),
+        ));
+        self::assertCount(1, $links);
+        self::assertSame('questions/61/which-water-heater-types-do-you-recommend', $links[0]['path']);
+        self::assertSame('Which water heater types do you recommend?', $links[0]['title']);
+        self::assertSame('#75', $links[0]['fragment']);
+    }
+
     public function testMainEntryContent(): void
     {
         $main = self::zim()->getMainEntry();

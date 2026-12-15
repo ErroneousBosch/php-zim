@@ -45,6 +45,11 @@ foreach ($zim->articles(frontOnly: true, clusterOrder: true, contentOnly: true) 
     $markdown = $zim->getMarkdown($index);
 }
 
+// worker 2 of 4, resuming after the last article it finished
+foreach ($zim->articles(clusterOrder: true, contentOnly: true, shard: 2, shards: 4, resumeAfter: $saved) as $index => $entry) {
+    // ... process, then save $index
+}
+
 $html = $zim->getContent($index);  // resolves redirects
 $md = $zim->getMarkdown($index);   // same content converted to Markdown
 $text = $zim->getText($index);     // main content only, as plain text
@@ -60,6 +65,8 @@ foreach ($zim->getChunks($index, maxChars: 2000, overlapChars: 200) as $chunk) {
 $zim->getArchiveKey();          // 'wikiciv_en_all/maxi' (Name/Flavour; stable across releases)
 $zim->getContentHash($index);   // xxh128 of the raw content
 $zim->getSourceUrl($index);     // 'https://wikiciv.org/index.php/Water', or null
+$zim->getAliases($index);       // ['Cilantro'] for Coriander: titles of redirects to it
+$zim->getLinks($index);         // outbound <a href> links in the main content, resolved to entries
 
 // re-index after a new release: only touch what changed
 $new = OpenZim\ZimArchive::open('wikiciv_en_all_maxi_2026-12.zim');
@@ -74,6 +81,35 @@ $imgs = $zim->getReferences($index, ['image']);  // filter by type or extension 
 
 $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
 ```
+
+## Command line: export chunks as JSON Lines
+
+`bin/zim2jsonl` (installed as `vendor/bin/zim2jsonl`) writes one JSON object
+per chunk, ready for an embedding pipeline in any language:
+
+```bash
+vendor/bin/zim2jsonl wikipedia_en_all_maxi.zim -o chunks.jsonl
+vendor/bin/zim2jsonl archive.zim -o chunks.jsonl --resume      # after a crash
+vendor/bin/zim2jsonl archive.zim -o part-0.jsonl --shard 0/4   # one of 4 workers
+```
+
+```json
+{"id":"08e6c9ec-ce1e-51ca-9ce1-427debd49a85","archive":"wikiciv_en_all/maxi","index":1,
+ "path":"Abacus","title":"Abacus","url":"https://wikiciv.org/index.php/Abacus","language":"eng",
+ "headings":[],"ordinal":0,"text":"An Abacus is a tool used for ...",
+ "embed_text":"Abacus\n\nAn Abacus is a tool used for ...","aliases":[]}
+```
+
+Embed `embed_text` (the chunk with its title and heading trail) and store
+the rest as payload, keyed by `id`. The defaults are the RAG settings
+(`frontOnly`, `contentOnly`, `clusterOrder`); `--all` drops the filtering,
+and `--max-chars`, `--overlap`, `--include`, `--exclude`, `--no-aliases`
+and `--limit` adjust the rest (`--help` lists them). Each article's lines
+are written at once, and `--resume` trims an interrupted file back to its
+last complete article and continues after it: the result is byte-identical
+to an uninterrupted run. About 2,400 articles/s on DIY StackExchange.
+Archives whose text is not in HTML (freeCodeCamp, YouTube, Gutenberg)
+export almost nothing yet.
 
 ## Notes
 
@@ -98,6 +134,12 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   StackExchange) and skips meta-refresh stub pages (mwoffliner soft
   redirects, and the forwarding shells of JavaScript-app scrapers such as
   freeCodeCamp, YouTube and Gutenberg, whose text is not in HTML).
+  `resumeAfter: $lastIndex` continues an interrupted run right after the
+  last finished article, in either order; `shard: $k, shards: $n` splits a
+  run between processes by cluster (cluster number modulo n), so no two
+  workers decompress the same cluster. Shards are as even as the cluster
+  layout allows: within 0.2% on DIY StackExchange (1,131 clusters), but an
+  archive whose articles sit in two clusters splits at most two ways.
 - The title index is not parsed (many writers omit it); `findEntry()`
   binary-searches the path-sorted directory pointer list instead, and
   `validate()` reports archives that break that order (`path-order`).
@@ -138,6 +180,19 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   `https://<path>` for zimit (path starts with the host). Other scrapers
   return null rather than a guess. `SourceUrl::guess()` works without an
   archive.
+- `getAliases()` lists the titles of redirects that lead to an article
+  (chains followed; case-only variants dropped), for synonyms in chunk
+  metadata. The first call builds a sorted index (8 bytes per redirect;
+  ~26 µs per redirect to build). Scrapers in `ALIASLESS_SCRAPERS` (sotoki,
+  whose redirects are unnamed `a/<id>` shortcuts) return none.
+- `getLinks()` lists an article's outbound `<a href>` links with anchor
+  text, resolved like `getReferences()` and followed through redirects to
+  the final entry (one item per target; external links have `index` null).
+  By default only the main content counts (`getCleanHtml()`), so navigation
+  and reference lists do not; `clean: false` scans the whole page. Absolute
+  links to the archive's own site map back to entries (sotoki, zimit), and
+  sotoki's `//:None/...` internal links (a sotoki 3.x quirk) are read as
+  relative.
 - `diff()` walks both archives' `articles()` in path order side by side
   (constant memory; ~7 s for 165k articles) and compares raw content. A
   scraper template change can mark most articles changed; content-derived

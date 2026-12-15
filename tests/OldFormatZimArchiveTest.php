@@ -78,6 +78,9 @@ final class OldFormatZimArchiveTest extends TestCase
         self::assertSame($articles, array_keys(iterator_to_array($zim->articles(frontOnly: true))));
         self::assertSame('A', $zim->getEntry($articles[0])->namespace);
         self::assertCount(406, iterator_to_array($zim->articles(contentOnly: true)));
+        $browsers = $zim->findEntry('Web_browsers', 'A');
+        self::assertNotNull($browsers);
+        self::assertSame(['4chanX', '4chan X', 'Browsers', 'Internet Explorer', 'Web browser'], $zim->getAliases($browsers->index));
 
         $checks = array_column($zim->validate(true), null, 'check');
         foreach ($checks as $check) {
