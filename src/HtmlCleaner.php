@@ -19,6 +19,8 @@ use Dom\Node;
  *   "Answer (score N, accepted)" heading (h1; headings inside posts are
  *   demoted one level); votes, user cards and comments
  *   are dropped.
+ * - papers2zim (Project Gutenberg books): the generic profile without
+ *   Gutenberg's licence header and footer (#pg-header, #pg-footer).
  * - anything else: the first main/article/[role=main] element, or the
  *   body, without navigation and page furniture.
  *
@@ -35,6 +37,10 @@ final class HtmlCleaner
     private const MEDIAWIKI_REMOVE = '.mw-references-wrap, ol.references, sup.reference, .mw-cite-backlink,'
         . ' .mw-editsection, .navbox, .vertical-navbox, .navbox-styles, #toc, .toc, .mw-jump-link,'
         . ' .catlinks, .zim-footer, .noprint, .mw-empty-elt';
+
+    /** Project Gutenberg's standard licence/boilerplate sections. */
+    private const GUTENBERG_REMOVE = '#pg-header, #pg-footer, .pg-boilerplate, #pg-machine-header,'
+        . ' #pg-start-separator, #pg-end-separator';
 
     private const GENERIC_ROOTS = ['main', 'article', '[role="main"]'];
 
@@ -53,6 +59,7 @@ final class HtmlCleaner
         $root = match (true) {
             str_starts_with($scraper, 'mwoffliner') => self::mediawiki($doc),
             str_starts_with($scraper, 'sotoki') => self::stackExchange($doc) ?? self::generic($doc),
+            str_starts_with($scraper, 'papers2zim') => self::gutenberg($doc),
             default => self::generic($doc),
         };
         if ($root === null) {
@@ -124,6 +131,15 @@ final class HtmlCleaner
             $out->append(self::heading($doc, $label), self::demoteHeadings($doc, $body));
         }
         return $out;
+    }
+
+    /** A Project Gutenberg book: the generic profile without the licence header and footer. */
+    private static function gutenberg(HTMLDocument $doc): ?Element
+    {
+        foreach ($doc->querySelectorAll(self::GUTENBERG_REMOVE) as $node) {
+            $node->remove();
+        }
+        return self::generic($doc);
     }
 
     private static function generic(HTMLDocument $doc): ?Element

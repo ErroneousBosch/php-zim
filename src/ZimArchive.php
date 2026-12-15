@@ -266,27 +266,8 @@ final class ZimArchive
         int $shard = 0,
         int $shards = 1,
     ): \Generator {
-        if ($shards < 1 || $shard < 0 || $shard >= $shards) {
-            throw new \InvalidArgumentException("Shard $shard of $shards is out of range (need 0 <= shard < shards)");
-        }
-        $resume = null;
-        if ($resumeAfter !== null) {
-            if ($resumeAfter < 0 || $resumeAfter >= $this->entryCount) {
-                throw new \InvalidArgumentException("resumeAfter $resumeAfter is not an entry index");
-            }
-            $last = $this->getEntry($resumeAfter);
-            if ($last->clusterNum === null) {
-                throw new \InvalidArgumentException("resumeAfter $resumeAfter ('{$last->path}') is not an article");
-            }
-            // position in the iteration order: [cluster, index] in cluster order, [0, index] in path order
-            $resume = [$clusterOrder ? $last->clusterNum : 0, $resumeAfter];
-        }
-        foreach (['include' => $include, 'exclude' => $exclude] as $name => $pattern) {
-            if ($pattern !== null && @preg_match($pattern, '') === false) {
-                throw new \InvalidArgumentException("Invalid $name pattern: $pattern");
-            }
-        }
-        $patterns = array_filter([[$include, true], [$exclude, false]], fn (array $p): bool => $p[0] !== null);
+        $resume = $this->iterationStart($resumeAfter, $clusterOrder, $shard, $shards);
+        $patterns = self::pathPatterns($include, $exclude);
         if ($contentOnly) {
             $scraper = strtolower($this->getMetadata()['Scraper'] ?? '');
             foreach (self::CONTENT_PATHS as $prefix => $pattern) {
@@ -295,7 +276,170 @@ final class ZimArchive
                 }
             }
         }
-        return $this->articleStream($frontOnly, $clusterOrder, array_values($patterns), $contentOnly, $resume, $shard, $shards);
+        return $this->articleStream($frontOnly, $clusterOrder, $patterns, $contentOnly, $resume, $shard, $shards);
+    }
+
+    /**
+     * Checks shard arguments and turns $resumeAfter into a position in the
+     * iteration order: [cluster, index] in cluster order, [0, index] in
+     * path order; null to start from the beginning.
+     *
+     * @return array{int, int}|null
+     */
+    private function iterationStart(?int $resumeAfter, bool $clusterOrder, int $shard, int $shards): ?array
+    {
+        if ($shards < 1 || $shard < 0 || $shard >= $shards) {
+            throw new \InvalidArgumentException("Shard $shard of $shards is out of range (need 0 <= shard < shards)");
+        }
+        if ($resumeAfter === null) {
+            return null;
+        }
+        if ($resumeAfter < 0 || $resumeAfter >= $this->entryCount) {
+            throw new \InvalidArgumentException("resumeAfter $resumeAfter is not an entry index");
+        }
+        $last = $this->getEntry($resumeAfter);
+        if ($last->clusterNum === null) {
+            throw new \InvalidArgumentException("resumeAfter $resumeAfter ('{$last->path}') is not an article");
+        }
+        return [$clusterOrder ? $last->clusterNum : 0, $resumeAfter];
+    }
+
+    /**
+     * @return list<array{string, bool}> [pattern, must match]
+     */
+    private static function pathPatterns(?string $include, ?string $exclude): array
+    {
+        $patterns = [];
+        foreach ([[$include, true, 'include'], [$exclude, false, 'exclude']] as [$pattern, $mustMatch, $name]) {
+            if ($pattern === null) {
+                continue;
+            }
+            if (@preg_match($pattern, '') === false) {
+                throw new \InvalidArgumentException("Invalid $name pattern: $pattern");
+            }
+            $patterns[] = [$pattern, $mustMatch];
+        }
+        return $patterns;
+    }
+
+    /**
+     * Entries whose path starts with $prefix, in path order, found by
+     * binary search (only the matching slice is read). The namespace
+     * defaults to the content namespace (C, or A before format 6.1).
+     *
+     * @return \Generator<int, Dirent>
+     */
+    public function entriesWithPrefix(string $prefix, ?string $namespace = null): \Generator
+    {
+        $namespace ??= $this->usesNewNamespaceScheme() ? 'C' : 'A';
+        for ($index = $this->lowerBound($namespace . $prefix); $index < $this->entryCount; $index++) {
+            $entry = $this->getEntry($index);
+            if ($entry->namespace !== $namespace || !str_starts_with($entry->path, $prefix)) {
+                return;
+            }
+            yield $index => $entry;
+        }
+    }
+
+    /**
+     * Text documents for indexing, whatever the scraper stored them as,
+     * keyed by source entry index. Scrapers whose text is not in HTML
+     * articles get a reader (see DocumentReaders): fcc2zim (lesson
+     * Markdown), youtube2zim (descriptions, chapters, transcripts), ted2zim
+     * (talk pages with transcripts) and papers2zim (Gutenberg books). For
+     * everything else this is articles(frontOnly: true, contentOnly: true)
+     * with getCleanHtml(), and $all turns that filtering off.
+     *
+     * $clusterOrder, $include/$exclude (on the source path), $resumeAfter
+     * and $shard/$shards work as in articles(). $language picks transcript
+     * languages (ISO 639-1 or -3); by default the archive's Language, then
+     * English.
+     *
+     * @return \Generator<int, Document>
+     */
+    public function documents(
+        bool $clusterOrder = false,
+        ?string $include = null,
+        ?string $exclude = null,
+        bool $all = false,
+        ?int $resumeAfter = null,
+        int $shard = 0,
+        int $shards = 1,
+        ?string $language = null,
+    ): \Generator {
+        $reader = DocumentReaders::forScraper($this->getMetadata()['Scraper'] ?? '', $language);
+        if ($reader === null) {
+            return $this->htmlDocuments($this->articles(
+                frontOnly: !$all,
+                clusterOrder: $clusterOrder,
+                include: $include,
+                exclude: $exclude,
+                contentOnly: !$all,
+                resumeAfter: $resumeAfter,
+                shard: $shard,
+                shards: $shards,
+            ));
+        }
+        $resume = $this->iterationStart($resumeAfter, $clusterOrder, $shard, $shards);
+        return $this->readerDocuments($reader, self::pathPatterns($include, $exclude), $clusterOrder, $resume, $shard, $shards);
+    }
+
+    /**
+     * @param \Generator<int, Dirent> $articles
+     * @return \Generator<int, Document>
+     */
+    private function htmlDocuments(\Generator $articles): \Generator
+    {
+        foreach ($articles as $index => $entry) {
+            yield $index => new Document($index, $entry->path, $entry->title, $this->getCleanHtml($index), $this->getSourceUrl($index));
+        }
+    }
+
+    /**
+     * @param list<array{string, bool}> $patterns
+     * @param array{int, int}|null $resume
+     * @return \Generator<int, Document>
+     */
+    private function readerDocuments(DocumentReader $reader, array $patterns, bool $clusterOrder, ?array $resume, int $shard, int $shards): \Generator
+    {
+        $candidates = (function () use ($reader, $patterns, $clusterOrder, $resume, $shard, $shards): \Generator {
+            foreach ($reader->entries($this) as $index => $entry) {
+                if ($entry->clusterNum === null) {
+                    continue;
+                }
+                if ($shards > 1 && $entry->clusterNum % $shards !== $shard) {
+                    continue;
+                }
+                if ($resume !== null && ($clusterOrder
+                    ? $entry->clusterNum < $resume[0] || ($entry->clusterNum === $resume[0] && $index <= $resume[1])
+                    : $index <= $resume[1])) {
+                    continue;
+                }
+                foreach ($patterns as [$pattern, $mustMatch]) {
+                    if ((preg_match($pattern, $entry->path) === 1) !== $mustMatch) {
+                        continue 2;
+                    }
+                }
+                yield $index => $entry;
+            }
+        })();
+        foreach ($clusterOrder ? $this->inClusterOrder($candidates) : $candidates as $index => $entry) {
+            $document = $reader->document($this, $entry);
+            if ($document !== null) {
+                yield $index => $document;
+            }
+        }
+    }
+
+    /**
+     * A document's chunks (see getChunks()). Ids are scoped by archive key
+     * and document path, so an HTML article's chunks match getChunks().
+     *
+     * @return list<Chunk>
+     */
+    public function getDocumentChunks(Document $document, int $maxChars = 2000, int $overlapChars = 0): array
+    {
+        return Chunker::chunk($document->html, $maxChars, $overlapChars, $this->getArchiveKey() . "\0" . $document->path);
     }
 
     /**
