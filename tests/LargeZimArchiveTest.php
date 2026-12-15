@@ -134,6 +134,14 @@ final class LargeZimArchiveTest extends TestCase
         self::assertSame(92847, $total);
     }
 
+    public function testStackExchangeRedirectsAreNotAliases(): void
+    {
+        // its 244k redirects are a/<id> and q/<id> shortcuts without names
+        $question = self::zim()->findEntry('questions/1/how-do-i-install-a-new-non-load-bearing-wall-in-my-basement', 'C');
+        self::assertNotNull($question);
+        self::assertSame([], self::zim()->getAliases($question->index));
+    }
+
     public function testMainEntryContent(): void
     {
         $main = self::zim()->getMainEntry();

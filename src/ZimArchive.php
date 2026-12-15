@@ -44,6 +44,8 @@ final class ZimArchive
     private ?HtmlConverter $htmlConverter = null;
     /** @var array<string, string>|null */
     private ?array $metadata = null;
+    /** Sorted packed redirect index for getAliases(); built on first use. */
+    private ?string $aliasIndex = null;
     /** @var string[] */
     private array $mimeTypes = [];
     /** Readable directory pointers (articleCount, capped by the file size). */
@@ -657,6 +659,104 @@ final class ZimArchive
             ? $this->getBlob($entry->clusterNum, $entry->blobNum)
             : null;
         return SourceUrl::guess($entry->path, $html, $this->getMetadata());
+    }
+
+    /**
+     * Scrapers whose redirects are not alternate names (sotoki: a/<id> and
+     * q/<id> shortcuts), keyed by Scraper metadata prefix; getAliases()
+     * returns [] for them.
+     */
+    public const ALIASLESS_SCRAPERS = ['sotoki'];
+
+    /**
+     * Alternate titles of an article: the titles of the content-namespace
+     * redirects that lead to it (chains followed), e.g. "Cilantro" for
+     * "Coriander". Titles that equal the article's own title or another
+     * alias apart from letter case are dropped; the rest come in path
+     * order. Useful as synonyms in a chunk's metadata, or embedded as short
+     * records of their own, for queries that use another name.
+     *
+     * The first call scans the content namespace once and keeps a sorted
+     * redirect index of 8 bytes per redirect (about 80 MB for ten million;
+     * the build briefly needs about twice that). Building took 6.4 s for
+     * 244k redirects (~26 µs each, so minutes for a full Wikipedia); later
+     * calls are binary searches (~0.06 ms).
+     *
+     * @return list<string>
+     */
+    public function getAliases(int $index): array
+    {
+        $entry = $this->getEntry($index);
+        if ($entry->isRedirect) {
+            $entry = $this->followRedirects($entry);
+        }
+        $this->aliasIndex ??= $this->buildAliasIndex();
+        $pairs = $this->aliasIndex;
+        $count = intdiv(strlen($pairs), 8);
+
+        // lower bound of target << 32 in the sorted (target << 32 | redirect) keys
+        $lo = 0;
+        $hi = $count;
+        $key = $entry->index << 32;
+        while ($lo < $hi) {
+            $mid = ($lo + $hi) >> 1;
+            if (self::unpackInt('J', substr($pairs, 8 * $mid, 8)) < $key) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+
+        $seen = [mb_strtolower($entry->title) => true];
+        $aliases = [];
+        for ($i = $lo; $i < $count; $i++) {
+            $pair = self::unpackInt('J', substr($pairs, 8 * $i, 8));
+            if ($pair >> 32 !== $entry->index) {
+                break;
+            }
+            $title = $this->getEntry($pair & 0xFFFFFFFF)->title;
+            $folded = mb_strtolower($title);
+            if (!isset($seen[$folded])) {
+                $seen[$folded] = true;
+                $aliases[] = $title;
+            }
+        }
+        return $aliases;
+    }
+
+    /** Sorted big-endian u64 keys (final target << 32 | redirect index), packed. */
+    private function buildAliasIndex(): string
+    {
+        $scraper = strtolower($this->getMetadata()['Scraper'] ?? '');
+        foreach (self::ALIASLESS_SCRAPERS as $prefix) {
+            if (str_starts_with($scraper, $prefix)) {
+                return '';
+            }
+        }
+        [$first, $end] = $this->usesNewNamespaceScheme()
+            ? [$this->lowerBound('C'), $this->lowerBound('D')]
+            : [$this->lowerBound('A'), $this->lowerBound('B')];
+        $keys = [];
+        for ($index = $first; $index < $end; $index++) {
+            $entry = $this->getEntry($index);
+            if (!$entry->isRedirect) {
+                continue;
+            }
+            try {
+                $target = $this->followRedirects($entry);
+            } catch (\RuntimeException) {
+                continue; // loops and dangling redirects name nothing
+            }
+            if ($target->namespace === $entry->namespace && $target->clusterNum !== null) {
+                $keys[] = ($target->index << 32) | $index;
+            }
+        }
+        sort($keys, SORT_NUMERIC);
+        $packed = '';
+        foreach (array_chunk($keys, 8192) as $chunk) {
+            $packed .= pack('J*', ...$chunk);
+        }
+        return $packed;
     }
 
     /** MIME types whose content getReferences() scans for resource references. */

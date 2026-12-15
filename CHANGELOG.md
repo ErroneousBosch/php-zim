@@ -20,6 +20,8 @@ between minor versions).
 - `articles()` filters: `include`/`exclude` path patterns and
   `contentOnly` (per-scraper content paths, e.g. sotoki questions only,
   and no meta-refresh stub pages).
+- `getAliases()`: alternate titles from redirects (chains followed,
+  case-only variants dropped; none for sotoki).
 - `articles()` resume and sharding: `resumeAfter` continues after the last
   finished article in either order; `shard`/`shards` split a run between
   processes by cluster.

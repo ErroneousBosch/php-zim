@@ -271,6 +271,47 @@ final class ZimArchiveTest extends TestCase
         }
     }
 
+    public function testAliasesFromRedirects(): void
+    {
+        $zim = self::zim();
+        $aliases = function (string $path) use ($zim): array {
+            $entry = $zim->findEntry($path, 'C');
+            self::assertNotNull($entry, $path);
+            return $zim->getAliases($entry->index);
+        };
+        self::assertSame(['Cilantro'], $aliases('Coriander'));
+        self::assertSame(['Arrow', 'Bow'], $aliases('Bow_and_arrow'));
+        self::assertSame([], $aliases('Water'));
+        // asking with a redirect answers for its target
+        self::assertSame(['Cilantro'], $aliases('Cilantro'));
+
+        $articles = 0;
+        $total = 0;
+        foreach ($zim->articles() as $index => $entry) {
+            $list = $zim->getAliases($index);
+            foreach ($list as $alias) {
+                self::assertNotSame(mb_strtolower($entry->title), mb_strtolower($alias));
+            }
+            self::assertSame(count($list), count(array_unique(array_map('mb_strtolower', $list))));
+            $articles += (int) ($list !== []);
+            $total += count($list);
+        }
+        // 41 redirects; 15 only repeat their target's title
+        self::assertSame([24, 25], [$articles, $total]);
+    }
+
+    public function testAliasesFollowRedirectChains(): void
+    {
+        $zim = ZimArchive::open(__DIR__ . '/fixtures/redirects.zim');
+        $target = $zim->findEntry('a/b/target.html', 'C');
+        self::assertNotNull($target);
+        // r5 reaches the target through r2
+        self::assertSame(['a/b/r7', 'a/c/r1', 'r2', 'r5'], $zim->getAliases($target->index));
+        $top = $zim->findEntry('top', 'C');
+        self::assertNotNull($top);
+        self::assertSame(['a/r3', 'q"<>'], $zim->getAliases($top->index));
+    }
+
     public function testArticleFilterRejectsBadPatternsUpFront(): void
     {
         $this->expectException(\InvalidArgumentException::class);

@@ -65,6 +65,7 @@ foreach ($zim->getChunks($index, maxChars: 2000, overlapChars: 200) as $chunk) {
 $zim->getArchiveKey();          // 'wikiciv_en_all/maxi' (Name/Flavour; stable across releases)
 $zim->getContentHash($index);   // xxh128 of the raw content
 $zim->getSourceUrl($index);     // 'https://wikiciv.org/index.php/Water', or null
+$zim->getAliases($index);       // ['Cilantro'] for Coriander: titles of redirects to it
 
 // re-index after a new release: only touch what changed
 $new = OpenZim\ZimArchive::open('wikiciv_en_all_maxi_2026-12.zim');
@@ -149,6 +150,11 @@ $checks = $zim->validate(deep: true);  // zimcheck-style integrity report
   `https://<path>` for zimit (path starts with the host). Other scrapers
   return null rather than a guess. `SourceUrl::guess()` works without an
   archive.
+- `getAliases()` lists the titles of redirects that lead to an article
+  (chains followed; case-only variants dropped), for synonyms in chunk
+  metadata. The first call builds a sorted index (8 bytes per redirect;
+  ~26 µs per redirect to build). Scrapers in `ALIASLESS_SCRAPERS` (sotoki,
+  whose redirects are unnamed `a/<id>` shortcuts) return none.
 - `diff()` walks both archives' `articles()` in path order side by side
   (constant memory; ~7 s for 165k articles) and compares raw content. A
   scraper template change can mark most articles changed; content-derived
