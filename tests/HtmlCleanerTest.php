@@ -84,4 +84,41 @@ final class HtmlCleanerTest extends TestCase
         $html = '<main><p>ᓃᔥᑕᒻᐹᔅᑌᒋᓂᑲᓐ — café</p></main>';
         self::assertSame('ᓃᔥᑕᒻᐹᔅᑌᒋᓂᑲᓐ — café', HtmlCleaner::toText(HtmlCleaner::clean($html)));
     }
+
+    public function testImageAltTextFilter(): void
+    {
+        $text = static function (string $img, string $around = '%s'): ?string {
+            $doc = \Dom\HTMLDocument::createFromString('<!DOCTYPE html><body>' . sprintf($around, $img), LIBXML_NOERROR, 'UTF-8');
+            $element = $doc->querySelector('img');
+            self::assertNotNull($element);
+            return HtmlCleaner::imageText($element);
+        };
+        self::assertSame('wiring diagram', $text("<img alt=' wiring\n diagram ' src='a.png'>"));
+        self::assertSame('Old floor with yellow mastic', $text('<img alt="Old floor with yellow mastic" width="640" height="480">'));
+        foreach (['', 'enter image description here', '[enter image description here]', 'Enter image descriptionhere',
+            '![enter image description here]', 'Image', 'alt text', 'Imgur', 'Logo.', '1A', 'DSC_0042.JPG', 'photo-2.webp'] as $alt) {
+            self::assertNull($text('<img alt="' . htmlspecialchars($alt) . '">'), $alt);
+        }
+        self::assertNull($text('<img>'));
+        self::assertNull($text('<img alt="Wikipedia logo" width="30" height="27">'), 'icon');
+        self::assertSame('Wikipedia logo', $text('<img alt="Wikipedia logo" width="30" height="270">'));
+        self::assertNull($text('<img alt="decoration swirl" role="presentation">'));
+
+        // the caption already says it
+        $figure = '<figure>%s<figcaption>A <b>pile of bones</b> outside</figcaption></figure>';
+        self::assertNull($text('<img alt="Pile of bones">', $figure));
+        self::assertSame('Pile of animalia bones', $text('<img alt="Pile of animalia bones">', $figure));
+        self::assertNull($text('<img alt="Tree trunk">', '<div class="thumb"><div class="thumbinner">%s<div class="thumbcaption">Tree trunk</div></div></div>'));
+    }
+
+    public function testToTextReadsInformativeAltText(): void
+    {
+        $html = '<p>Turn off <img alt="breaker panel" src="p.png"> first <img alt="enter image description here" src="x.png"></p>'
+            . '<figure><img alt="A tree trunk seen from above"><figcaption>Tree trunk</figcaption></figure>';
+        self::assertSame(
+            "Turn off [Image: breaker panel] first\n\n[Image: A tree trunk seen from above]\n\nTree trunk",
+            HtmlCleaner::toText($html),
+        );
+        self::assertSame("Turn off first\n\nTree trunk", HtmlCleaner::toText($html, images: false));
+    }
 }

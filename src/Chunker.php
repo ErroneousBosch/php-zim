@@ -19,6 +19,9 @@ use Dom\Node;
  * sentences, then words, and as a last resort mid-word. Sizes are in
  * characters, so the result does not depend on any tokenizer.
  *
+ * Images with informative alt text count as "[Image: <alt>]" text (see
+ * HtmlCleaner::imageText()) unless $images is false.
+ *
  * $overlapChars repeats the end of the previous chunk (from a word
  * boundary) at the start of the next one in the same section, as far as
  * the budget allows; chunks never exceed $maxChars.
@@ -54,7 +57,7 @@ final class Chunker
      *                      part of every chunk id
      * @return list<Chunk>
      */
-    public static function chunk(string $html, int $maxChars = 2000, int $overlapChars = 0, string $scope = ''): array
+    public static function chunk(string $html, int $maxChars = 2000, int $overlapChars = 0, string $scope = '', bool $images = true): array
     {
         if ($maxChars < 1) {
             throw new \InvalidArgumentException('maxChars must be >= 1');
@@ -63,6 +66,9 @@ final class Chunker
             throw new \InvalidArgumentException('overlapChars must be >= 0 and < maxChars');
         }
         $doc = HTMLDocument::createFromString('<!DOCTYPE html><body>' . $html, LIBXML_NOERROR, 'UTF-8');
+        if ($images) {
+            HtmlCleaner::imagesToText($doc->body ?? $doc);
+        }
 
         /** @var list<array{list<string>, string}> $blocks [headings, text] */
         $blocks = [];

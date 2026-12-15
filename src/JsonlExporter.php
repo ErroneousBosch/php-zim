@@ -36,6 +36,7 @@ final class JsonlExporter
         private readonly int $maxChars = 2000,
         private readonly int $overlapChars = 0,
         private readonly bool $aliases = true,
+        private readonly bool $images = true,
     ) {
     }
 
@@ -81,7 +82,7 @@ final class JsonlExporter
         $language = $this->zim->getMetadata()['Language'] ?? null;
         $aliases = $this->aliases ? $this->zim->getAliases($document->index) : [];
         $records = [];
-        foreach ($this->zim->getDocumentChunks($document, $this->maxChars, $this->overlapChars) as $chunk) {
+        foreach ($this->zim->getDocumentChunks($document, $this->maxChars, $this->overlapChars, $this->images) as $chunk) {
             $records[] = [
                 'id' => $chunk->id,
                 'archive' => $archive,

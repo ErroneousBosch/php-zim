@@ -25,6 +25,9 @@ use Dom\Node;
  *   body, without navigation and page furniture.
  *
  * The page title is not added; it is the entry's Dirent::$title.
+ *
+ * Text extraction (toText(), and Chunker) reads an image as
+ * "[Image: <alt text>]" when its alt text describes it; see imageText().
  */
 final class HtmlCleaner
 {
@@ -43,6 +46,19 @@ final class HtmlCleaner
         . ' #pg-start-separator, #pg-end-separator';
 
     private const GENERIC_ROOTS = ['main', 'article', '[role="main"]'];
+
+    /**
+     * Alt texts that say nothing about the image (uploaders' and editors'
+     * defaults), as lowercase letters and digits only: "[enter image
+     * description here]" and "enter image descriptionhere" match too.
+     */
+    private const PLACEHOLDER_ALTS = [
+        'enterimagedescriptionhere', 'alttext', 'alt', 'image', 'img', 'imgur', 'picture', 'photo',
+        'screenshot', 'icon', 'logo', 'thumbnail', 'thumb', 'untitled', 'graphic', 'figure', 'null', 'none',
+    ];
+
+    /** Images no larger than this (width and height, in pixels) are icons. */
+    private const ICON_PIXELS = 48;
 
     private const GENERIC_REMOVE = 'nav, aside, body > header, body > footer, [role="navigation"],'
         . ' [role="banner"], [role="contentinfo"], .noprint';
@@ -74,10 +90,75 @@ final class HtmlCleaner
      * list items and table rows lines, table cells tab-separated, and runs
      * of whitespace collapse except inside <pre>.
      */
-    public static function toText(string $html): string
+    public static function toText(string $html, bool $images = true): string
     {
         $doc = HTMLDocument::createFromString('<!DOCTYPE html><body>' . $html, LIBXML_NOERROR, 'UTF-8');
-        return self::nodeText($doc->body ?? $doc);
+        $root = $doc->body ?? $doc;
+        if ($images) {
+            self::imagesToText($root);
+        }
+        return self::nodeText($root);
+    }
+
+    /**
+     * The text an image contributes, from its alt text: null when the alt
+     * is empty or says nothing beyond what is already there, i.e. a
+     * placeholder ("enter image description here", "image"), fewer than
+     * three letters ("1A"), a file name,
+     * the text of its own caption, or the image is an icon (width and
+     * height both at most 48 px) or marked presentational.
+     */
+    public static function imageText(Element $img): ?string
+    {
+        $alt = trim(preg_replace('/\s+/u', ' ', (string) $img->getAttribute('alt')) ?? '');
+        $letters = preg_replace('/[^\p{L}\p{N}]+/u', '', mb_strtolower($alt)) ?? '';
+        if (preg_match_all('/\p{L}/u', $alt) < 3 || in_array($letters, self::PLACEHOLDER_ALTS, true)
+            || str_contains($letters, 'enterimagedescription')
+            || preg_match('/^[^\s]*\.(?:png|jpe?g|gif|svg|webp|bmp|tiff?|avif)$/i', $alt) === 1
+            || in_array($img->getAttribute('role'), ['presentation', 'none'], true)) {
+            return null;
+        }
+        $width = $img->getAttribute('width');
+        $height = $img->getAttribute('height');
+        if (is_numeric($width) && is_numeric($height) && (int) $width <= self::ICON_PIXELS && (int) $height <= self::ICON_PIXELS) {
+            return null;
+        }
+        $caption = self::captionOf($img);
+        if ($caption !== null && str_contains(mb_strtolower($caption), mb_strtolower($alt))) {
+            return null;
+        }
+        return $alt;
+    }
+
+    /** The caption of the figure an image sits in (figcaption, or MediaWiki's .thumbcaption), or null. */
+    public static function captionOf(Element $img): ?string
+    {
+        $caption = $img->closest('figure, .thumb')?->querySelector('figcaption, .thumbcaption');
+        if ($caption === null) {
+            return null;
+        }
+        $text = trim(preg_replace('/\s+/u', ' ', (string) $caption->textContent) ?? '');
+        return $text === '' ? null : $text;
+    }
+
+    /**
+     * Replaces each image under $root with "[Image: <alt>]" text where
+     * imageText() finds its alt text informative (others stay, adding no
+     * text).
+     *
+     * @internal used by toText() and Chunker
+     */
+    public static function imagesToText(Node $root): void
+    {
+        if (!$root instanceof Element && !$root instanceof \Dom\Document) {
+            return;
+        }
+        foreach (iterator_to_array($root->querySelectorAll('img')) as $img) {
+            $text = self::imageText($img);
+            if ($text !== null) {
+                $img->replaceWith(" [Image: $text] ");
+            }
+        }
     }
 
     /**

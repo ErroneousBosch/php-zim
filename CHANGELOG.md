@@ -34,6 +34,12 @@ between minor versions).
   `DocumentReader`, `Vtt` and `Languages` support them. `zim2jsonl` and
   `JsonlExporter` now export documents (`--language` for transcripts);
   the record's `language` is the transcript's where one was used.
+- Image alt text in text and chunks: images whose alt text describes them
+  read as `[Image: <alt>]` in `getText()`, `getChunks()`,
+  `getDocumentChunks()` and `Chunker` (`images: false` and `zim2jsonl
+  --no-images` turn it off). Placeholders, file names, icons and alt text
+  repeated by the caption are skipped (`HtmlCleaner::imageText()`).
+  `getReferences()` items gain `alt` and `caption`.
 - `getAliases()`: alternate titles from redirects (chains followed,
   case-only variants dropped; none for sotoki).
 - `getLinks()`: outbound article links from the main content, resolved

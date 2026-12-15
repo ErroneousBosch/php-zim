@@ -437,9 +437,9 @@ final class ZimArchive
      *
      * @return list<Chunk>
      */
-    public function getDocumentChunks(Document $document, int $maxChars = 2000, int $overlapChars = 0): array
+    public function getDocumentChunks(Document $document, int $maxChars = 2000, int $overlapChars = 0, bool $images = true): array
     {
-        return Chunker::chunk($document->html, $maxChars, $overlapChars, $this->getArchiveKey() . "\0" . $document->path);
+        return Chunker::chunk($document->html, $maxChars, $overlapChars, $this->getArchiveKey() . "\0" . $document->path, $images);
     }
 
     /**
@@ -672,12 +672,15 @@ final class ZimArchive
 
     /**
      * The entry's content as plain text with paragraph breaks; cleaned
-     * like getCleanHtml() unless $clean is false.
+     * like getCleanHtml() unless $clean is false. Images with informative
+     * alt text read as "[Image: <alt>]" unless $images is false (see
+     * HtmlCleaner::imageText()).
      */
-    public function getText(int $index, bool $resolveRedirects = true, bool $clean = true): string
+    public function getText(int $index, bool $resolveRedirects = true, bool $clean = true, bool $images = true): string
     {
         return HtmlCleaner::toText(
             $clean ? $this->getCleanHtml($index, $resolveRedirects) : $this->getContent($index, $resolveRedirects),
+            $images,
         );
     }
 
@@ -686,16 +689,19 @@ final class ZimArchive
      * embedding: sections follow the headings, blocks are packed up to
      * $maxChars characters, and each chunk records its heading trail (see
      * Chunker). Chunk::withContext($entry->title) prefixes the trail.
+     * Images with informative alt text count as "[Image: <alt>]" text
+     * unless $images is false.
      *
      * @return list<Chunk>
      */
-    public function getChunks(int $index, int $maxChars = 2000, int $overlapChars = 0, bool $resolveRedirects = true): array
+    public function getChunks(int $index, int $maxChars = 2000, int $overlapChars = 0, bool $resolveRedirects = true, bool $images = true): array
     {
         return Chunker::chunk(
             $this->getCleanHtml($index, $resolveRedirects),
             $maxChars,
             $overlapChars,
             $this->getArchiveKey() . "\0" . $this->getEntry($index)->path,
+            $images,
         );
     }
 
@@ -1035,15 +1041,19 @@ final class ZimArchive
      * Each item: ['reference' => as written, 'index' => resolved entry index
      * or null, 'mimeType' => '' when unresolved, 'type' =>
      * 'image'|'css'|'script'|'media'|'other', 'extension' => lowercase or
-     * '']. External URLs are reported with index null. Duplicates are
-     * dropped (first occurrence wins).
+     * '', 'alt' => the <img> alt text as written ('' when absent; null for
+     * other references), 'caption' => the text of the figure caption
+     * (<figcaption>, MediaWiki .thumbcaption) around the <img>, or null].
+     * External URLs are reported with index null. Duplicates are dropped
+     * (first occurrence wins). For the alt text worth indexing, see
+     * HtmlCleaner::imageText(), which getText() and getChunks() apply.
      *
      * $filter takes types or file extensions (leading dot optional,
      * case-insensitive); empty returns everything. Non-HTML or contentless
      * entries return [].
      *
      * @param string[] $filter
-     * @return array<int, array{reference: string, index: int|null, mimeType: string, type: string, extension: string}>
+     * @return array<int, array{reference: string, index: int|null, mimeType: string, type: string, extension: string, alt: string|null, caption: string|null}>
      */
     public function getReferences(int $index, array $filter = []): array
     {
@@ -1066,7 +1076,7 @@ final class ZimArchive
 
         $refs = [];
         $seen = [];
-        foreach ($this->scanReferences($html) as $reference) {
+        foreach ($this->scanReferences($html) as [$reference, $alt, $caption]) {
             $path = self::resolveReferencePath($base, $reference);
             $target = $path === null ? null : $this->findResolvedPath($path, $entry->namespace);
             $key = $target === null ? "r$reference" : "i{$target->index}";
@@ -1087,6 +1097,8 @@ final class ZimArchive
                 'mimeType' => $mimeType,
                 'type' => $type,
                 'extension' => $extension,
+                'alt' => $alt,
+                'caption' => $caption,
             ];
         }
         return $refs;
@@ -1453,9 +1465,10 @@ final class ZimArchive
      * Raw reference strings from an HTML document: src/href/poster/data
      * attributes of resource-bearing tags (navigation <a href> excluded),
      * srcset candidates, and url() inside <style> blocks and style
-     * attributes.
+     * attributes. Each with the alt text and figure caption for <img>
+     * references (null for others).
      *
-     * @return string[]
+     * @return list<array{string, string|null, string|null}>
      */
     private static function scanReferences(string $html): array
     {
@@ -1483,8 +1496,10 @@ final class ZimArchive
         ];
         $references = [];
         $styles = [];
+        $xpath = new \DOMXPath($document);
         foreach ($tags as $tag => $attributes) {
             foreach ($document->getElementsByTagName($tag) as $node) {
+                [$alt, $caption] = $tag === 'img' ? [$node->getAttribute('alt'), self::figureCaption($xpath, $node)] : [null, null];
                 foreach ($attributes as $attribute) {
                     $value = $node->getAttribute($attribute);
                     if ($value === '') {
@@ -1496,12 +1511,12 @@ final class ZimArchive
                             $space = strpos($candidate, ' ');
                             $url = $space === false ? $candidate : substr($candidate, 0, $space);
                             if ($url !== '') {
-                                $references[] = $url;
+                                $references[] = [$url, $alt, $caption];
                             }
                         }
                         continue;
                     }
-                    $references[] = $value;
+                    $references[] = [$value, $alt, $caption];
                 }
             }
         }
@@ -1517,11 +1532,25 @@ final class ZimArchive
         foreach ($styles as $css) {
             if (preg_match_all('/url\(\s*[\'"]?([^\'")\s]+)/i', $css, $matches) !== false) {
                 foreach ($matches[1] as $url) {
-                    $references[] = $url;
+                    $references[] = [$url, null, null];
                 }
             }
         }
         return $references;
+    }
+
+    /** The caption text of the figure (<figure>, MediaWiki .thumb) around an image, or null. */
+    private static function figureCaption(\DOMXPath $xpath, \DOMElement $img): ?string
+    {
+        $figure = $xpath->query('ancestor::*[self::figure or contains(concat(" ", normalize-space(@class), " "), " thumb ")][1]', $img);
+        $figure = $figure === false ? null : $figure->item(0);
+        if (!$figure instanceof \DOMElement) {
+            return null;
+        }
+        $caption = $xpath->query('.//*[self::figcaption or contains(concat(" ", normalize-space(@class), " "), " thumbcaption ")]', $figure);
+        $caption = $caption === false ? null : $caption->item(0);
+        $text = !$caption instanceof \DOMElement ? '' : trim(preg_replace('/\s+/u', ' ', $caption->textContent) ?? '');
+        return $text === '' ? null : $text;
     }
 
     /**
